@@ -1,13 +1,122 @@
 export type Role = 'survivor' | 'ghost';
-export type GhostId = 'plush_doll' | 'wraith';
-export type PlayerStatus = 'ALIVE' | 'DOWNED' | 'ESCAPED';
+export type GhostId = 'plush_doll' | 'nun_phantom' | 'wraith';
+export type SurvivorClass = 'tracker' | 'medic' | 'veil' | 'warden';
+export type PlayerStatus = 'ALIVE' | 'HIDDEN' | 'DEAD' | 'ESCAPED';
 export type MatchPhase = 'LOBBY' | 'COUNTDOWN' | 'IN_MATCH' | 'END_SCREEN';
-export interface PlayerInput { moveX: number; moveZ: number; yaw: number; sprint: boolean; abilitySlot: 0 | 1 | null; }
-export interface PlayerSnapshot { id: string; name: string; role: Role; ghostId: GhostId; status: PlayerStatus; x: number; y: number; z: number; yaw: number; hp: number; stamina: number; cooldowns: [number, number]; flareActive: boolean; dashActive: boolean; }
-export interface RoomSnapshot { code: string; phase: MatchPhase; tick: number; hostId: string; players: PlayerSnapshot[]; winner: 'SURVIVORS' | 'GHOST' | null; }
+
+export interface PlayerInput {
+  moveX: number;
+  moveY: number;
+  moveZ: number;
+  yaw: number;
+  pitch: number;
+  sprint: boolean;
+  abilitySlot: 0 | 1 | 2 | 3 | 4 | null;
+  fire: boolean;
+  interact: boolean;
+}
+
+export interface PlayerSnapshot {
+  id: string;
+  name: string;
+  role: Role | null;
+  ghostId: GhostId | null;
+  survivorClass: SurvivorClass | null;
+  status: PlayerStatus;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  hp: number;
+  stamina: number;
+  cooldowns: [number, number, number, number, number];
+  usesLeft: [number, number, number, number, number];
+  weaponCooldown: number;
+  flareActive: boolean;
+  dashActive: boolean;
+  antiGravActive: boolean;
+  antiGravTime: number;
+  hiddenSpotId: string | null;
+  flashlightOn: boolean;
+  hasKey: boolean;
+  invisibleUntil: number;
+  frozenUntil: number;
+  hypnotizedUntil: number;
+  hypnotizedByX: number;
+  hypnotizedByY: number;
+  hypnotizedByZ: number;
+  wallPhaseUntil: number;
+  teleportPendingUntil: number;
+  radarPulseUntil: number;
+}
+
+export interface KeySnapshot {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  floor: number;
+  pickedUpBy: string | null;
+}
+
+export interface EscapeDoorSnapshot {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  floor: number;
+  unlocked: boolean;
+}
+
+export interface ProjectileSnapshot {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
+export type WorldEvent =
+  | { kind: 'heal_pulse'; id: string; x: number; y: number; z: number; radius: number; until: number }
+  | { kind: 'teleport_warn'; id: string; x: number; y: number; z: number; until: number }
+  | { kind: 'lure_sound'; id: string; x: number; y: number; z: number; sound: 'footsteps' | 'door' | 'whisper'; until: number }
+  | { kind: 'hit_spark'; id: string; x: number; y: number; z: number; until: number };
+
+export interface RoomSnapshot {
+  code: string;
+  phase: MatchPhase;
+  tick: number;
+  serverTime: number;
+  hostId: string;
+  players: PlayerSnapshot[];
+  winner: 'SURVIVORS' | 'GHOST' | null;
+  openedSpotId: string | null;
+  openedSpotTimer: number;
+  openDoors: string[];
+  keys: KeySnapshot[];
+  escapeDoors: EscapeDoorSnapshot[];
+  projectiles: ProjectileSnapshot[];
+  events: WorldEvent[];
+  healPulseUntil: number;
+  lastHealedIds: string[];
+  notice: string | null;
+  noticeUntil: number;
+}
+
 export type ClientMessage =
-  | { type: 'CREATE_ROOM'; name: string; role: Role; ghostId: GhostId }
-  | { type: 'JOIN_ROOM'; code: string; name: string; role: Role; ghostId: GhostId }
-  | { type: 'SELECT_LOADOUT'; role: Role; ghostId: GhostId }
-  | { type: 'START_MATCH' } | { type: 'INPUT'; input: PlayerInput } | { type: 'RESTART_ROOM' };
-export type ServerMessage = { type: 'WELCOME'; playerId: string } | { type: 'ERROR'; message: string } | { type: 'SNAPSHOT'; room: RoomSnapshot };
+  | { type: 'CREATE_ROOM'; name: string }
+  | { type: 'JOIN_ROOM'; code: string; name: string }
+  | { type: 'START_MATCH' }
+  | { type: 'INPUT'; input: PlayerInput }
+  | { type: 'RESTART_ROOM' };
+
+export type ServerMessage =
+  | { type: 'WELCOME'; playerId: string }
+  | { type: 'ERROR'; message: string }
+  | { type: 'SNAPSHOT'; room: RoomSnapshot };

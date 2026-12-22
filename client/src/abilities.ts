@@ -1,4 +1,4 @@
-export type AbilityId = 'ghost_dash' | 'survivor_flare';
+export type AbilityId = 'ghost_dash' | 'ghost_antigrav' | 'survivor_flare';
 
 export interface AbilitySlot {
   id: AbilityId;

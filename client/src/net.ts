@@ -1,22 +1,115 @@
-import type { ClientMessage, GhostId, PlayerInput, Role, RoomSnapshot, ServerMessage } from '../../shared/protocol';
+import type { ClientMessage, PlayerInput, RoomSnapshot, ServerMessage } from '../../shared/protocol';
+
+type ConnectionState = 'connecting' | 'connected' | 'disconnected';
+type ReconnectDetails = { code: string | null; name: string };
+
+export function normalizeWebSocketUrl(value?: string): string {
+  const url = (value?.trim() || 'ws://localhost:8080')
+    .replace(/^https:/i, 'wss:')
+    .replace(/^http:/i, 'ws:');
+  return url.replace(/\/+$/, '');
+}
+
 export class MatchClient {
-  private ws: WebSocket; public playerId = ''; public room: RoomSnapshot | null = null;
+  private ws!: WebSocket;
+  private readonly url: string;
   private pending: ClientMessage[] = [];
-  private onUpdate: (room: RoomSnapshot | null) => void;
+  private reconnectDetails: ReconnectDetails | null = null;
+  public playerId = '';
+  public room: RoomSnapshot | null = null;
+  private onUpdate: (room: RoomSnapshot) => void;
+  private onConnection: (state: ConnectionState, message: string) => void;
   private onError: (message: string) => void;
-  constructor(url: string, onUpdate: (room: RoomSnapshot | null) => void, onError = (message: string) => alert(message)) {
+
+  constructor(
+    url: string,
+    onUpdate: (room: RoomSnapshot) => void,
+    onConnection: (state: ConnectionState, message: string) => void,
+    onError: (message: string) => void,
+  ) {
+    this.url = normalizeWebSocketUrl(url);
     this.onUpdate = onUpdate;
+    this.onConnection = onConnection;
     this.onError = onError;
-    this.ws = new WebSocket(url);
-    this.ws.addEventListener('open', () => { for (const msg of this.pending) this.ws.send(JSON.stringify(msg)); this.pending = []; });
-    this.ws.addEventListener('error', () => this.onError('Cannot connect to the game server. Start server with: npm run dev'));
-    this.ws.addEventListener('close', () => this.onError('Game server disconnected.'));
-    this.ws.addEventListener('message', (event) => { const msg = JSON.parse(String(event.data)) as ServerMessage; if (msg.type === 'WELCOME') this.playerId = msg.playerId; else if (msg.type === 'SNAPSHOT') { this.room = msg.room; this.onUpdate(msg.room); } else this.onError(msg.message); });
+    this.connect();
   }
-  send(msg: ClientMessage): void { if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg)); else if (this.ws.readyState === WebSocket.CONNECTING) this.pending.push(msg); }
-  createRoom(name: string, role: Role, ghostId: GhostId) { this.send({ type: 'CREATE_ROOM', name, role, ghostId }); }
-  joinRoom(code: string, name: string, role: Role, ghostId: GhostId) { this.send({ type: 'JOIN_ROOM', code, name, role, ghostId }); }
-  startMatch() { this.send({ type: 'START_MATCH' }); }
-  restartRoom() { this.send({ type: 'RESTART_ROOM' }); }
-  sendInput(input: PlayerInput) { this.send({ type: 'INPUT', input }); }
+
+  get isConnected(): boolean {
+    return this.ws.readyState === WebSocket.OPEN;
+  }
+
+  private connect(): void {
+    this.onConnection('connecting', 'Connecting to the game server…');
+    const ws = new WebSocket(this.url);
+    this.ws = ws;
+
+    ws.addEventListener('open', () => {
+      if (this.ws !== ws) return;
+      this.onConnection('connected', 'Connected to game server.');
+      for (const msg of this.pending) ws.send(JSON.stringify(msg));
+      this.pending = [];
+    });
+    ws.addEventListener('error', () => {
+      if (this.ws === ws) this.onConnection('disconnected', 'Could not reach the game server. It may be waking from sleep; retry in a few seconds.');
+    });
+    ws.addEventListener('close', () => {
+      if (this.ws === ws) this.onConnection('disconnected', 'Game server disconnected. Use Wake Server / Reconnect to try again.');
+    });
+    ws.addEventListener('message', (event) => {
+      if (this.ws !== ws) return;
+      const msg = JSON.parse(String(event.data)) as ServerMessage;
+      if (msg.type === 'WELCOME') {
+        this.playerId = msg.playerId;
+        if (this.reconnectDetails?.code) {
+          this.send({
+            type: 'JOIN_ROOM',
+            code: this.reconnectDetails.code,
+            name: this.reconnectDetails.name,
+          });
+        }
+      } else if (msg.type === 'SNAPSHOT') {
+        this.room = msg.room;
+        if (this.reconnectDetails && msg.room.players.some((player) => player.id === this.playerId)) {
+          this.reconnectDetails.code = msg.room.code;
+        }
+        this.onUpdate(msg.room);
+      } else {
+        this.onError(msg.message);
+      }
+    });
+  }
+
+  reconnect(): void {
+    this.pending = [];
+    this.ws.close();
+    this.connect();
+  }
+
+  send(msg: ClientMessage): void {
+    if (this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(msg));
+    } else if (this.ws.readyState === WebSocket.CONNECTING) {
+      this.pending.push(msg);
+    } else {
+      if (msg.type !== 'INPUT') {
+        this.onError('Not connected to the game server. Use Wake Server / Reconnect to try again.');
+      }
+    }
+  }
+
+  createRoom(name: string): void {
+    this.reconnectDetails = { code: null, name: name.trim() };
+    this.send({ type: 'CREATE_ROOM', name: name.trim() });
+  }
+
+  joinRoom(code: string, name: string): void {
+    const cleanCode = code.trim().toUpperCase();
+    const cleanName = name.trim();
+    this.reconnectDetails = { code: cleanCode, name: cleanName };
+    this.send({ type: 'JOIN_ROOM', code: cleanCode, name: cleanName });
+  }
+
+  startMatch(): void { this.send({ type: 'START_MATCH' }); }
+  restartRoom(): void { this.send({ type: 'RESTART_ROOM' }); }
+  sendInput(input: PlayerInput): void { this.send({ type: 'INPUT', input }); }
 }

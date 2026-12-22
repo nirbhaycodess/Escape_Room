@@ -1,22 +1,1104 @@
 import http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import crypto from 'node:crypto';
-import type { ClientMessage, GhostId, PlayerInput, PlayerSnapshot, Role, RoomSnapshot, MatchPhase, ServerMessage } from '../../shared/protocol.js';
-const port = Number(process.env.PORT ?? 8080), dt = 1 / 20, limit = 21.2;
-type Player = PlayerSnapshot & { ws: WebSocket; input: PlayerInput; hit: number; flare: number; dash: number };
-type Room = { code: string; hostId: string; phase: MatchPhase; tick: number; countdown: number; winner: RoomSnapshot['winner']; players: Map<string, Player> };
+import type {
+  ClientMessage,
+  EscapeDoorSnapshot,
+  GhostId,
+  KeySnapshot,
+  MatchPhase,
+  PlayerInput,
+  PlayerSnapshot,
+  ProjectileSnapshot,
+  Role,
+  RoomSnapshot,
+  ServerMessage,
+  SurvivorClass,
+  WorldEvent,
+} from '../../shared/protocol.js';
+import {
+  ANTIGRAV_COOLDOWN,
+  ANTIGRAV_DURATION,
+  DOOR_INTERACT_RANGE,
+  ESCAPE_DOOR_DEFS,
+  ESCAPE_INTERACT_RANGE,
+  GHOST_BASE_SPEED,
+  GHOST_EYE_HEIGHT,
+  GHOST_RADIUS,
+  GHOST_SPAWN,
+  HIDING_SPOTS,
+  HIDE_INTERACT_RANGE,
+  INSPECT_INTERACT_RANGE,
+  KEY_INTERACT_RANGE,
+  KEY_SPAWNS,
+  MAX_GHOST_Y,
+  SURVIVOR_BASE_SPEED,
+  SURVIVOR_EYE_HEIGHT,
+  SURVIVOR_RADIUS,
+  SURVIVOR_SPAWNS,
+  findNearestDoor,
+  findNearestHidingSpot,
+  hasLineOfSight,
+  isPointBlockedBySolid,
+  raycastSolid,
+  stepCharacterPhysics,
+} from '../../shared/map.js';
+
+const port = Number(process.env.PORT ?? 8080);
+const dt = 1 / 20;
+const MIN_PLAYERS_TO_START = 2;
+const MAX_PLAYERS = 5;
+const GHOST_IDS: GhostId[] = ['plush_doll', 'nun_phantom', 'wraith'];
+const SURVIVOR_CLASSES: SurvivorClass[] = ['tracker', 'medic', 'veil', 'warden'];
+const LURE_SOUNDS: Array<'footsteps' | 'door' | 'whisper'> = ['footsteps', 'door', 'whisper'];
+
+type ServerProjectile = ProjectileSnapshot & {
+  ownerId: string;
+  traveled: number;
+  maxDist: number;
+  damage: number;
+};
+
+type Player = PlayerSnapshot & {
+  ws: WebSocket;
+  input: PlayerInput;
+  vy: number;
+  hit: number;
+  antiGrav: number;
+  pendingAbility: 0 | 1 | 2 | 3 | 4 | null;
+  pendingFire: boolean;
+  pendingInteract: boolean;
+  // Rolling teleport window (max 2 uses per 60s)
+  teleportHistory: number[];
+  teleportTarget: { x: number; y: number; z: number } | null;
+  lureCycle: number;
+};
+
+type Room = {
+  code: string;
+  hostId: string;
+  phase: MatchPhase;
+  tick: number;
+  timeSec: number;
+  countdown: number;
+  winner: RoomSnapshot['winner'];
+  openedSpotId: string | null;
+  openedSpotTimer: number;
+  openDoors: Set<string>;
+  keys: KeySnapshot[];
+  escapeDoors: EscapeDoorSnapshot[];
+  projectiles: ServerProjectile[];
+  events: WorldEvent[];
+  healPulseUntil: number;
+  lastHealedIds: string[];
+  notice: string | null;
+  noticeUntil: number;
+  recentGhostIds: string[];
+  players: Map<string, Player>;
+  deleteTimer?: ReturnType<typeof setTimeout>;
+};
+
 const rooms = new Map<string, Room>();
-const httpServer = http.createServer((req, res) => { res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ ok: true, service: 'horror-4v1-ws', rooms: rooms.size })); });
+
+const httpServer = http.createServer((_req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify({ ok: true, service: 'horror-4v1-ws', rooms: rooms.size }));
+});
+
 const wss = new WebSocketServer({ server: httpServer });
-const blankInput = (): PlayerInput => ({ moveX: 0, moveZ: 0, yaw: 0, sprint: false, abilitySlot: null });
-function code(): string { const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let c = ''; for (let i = 0; i < 4; i++) c += chars[crypto.randomInt(chars.length)]; return rooms.has(c) ? code() : c; }
-function send(ws: WebSocket, msg: ServerMessage) { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg)); }
-function roleAvailable(r: Room, role: Role, except = '') { return [...r.players.values()].filter(p => p.id !== except && p.role === role).length < (role === 'ghost' ? 1 : 4); }
-function player(id: string, ws: WebSocket, name: string, role: Role, ghostId: GhostId, index: number): Player { const spawns: [number, number][] = [[7,-5],[-5,4],[-8,-4],[4,8],[-2,-9]], [x,z] = spawns[index % 5]; return { id, ws, name: name.trim().slice(0,16) || `Player_${id}`, role, ghostId, status:'ALIVE', x, y:0, z, yaw:0, hp:role === 'ghost' ? 999 : 100, stamina:100, cooldowns:[0,0], flareActive:false, dashActive:false, hit:0, flare:0, dash:0, input:blankInput() }; }
-function snapshot(r: Room): RoomSnapshot { return { code:r.code, phase:r.phase, tick:r.tick, hostId:r.hostId, winner:r.winner, players:[...r.players.values()].map(({ws,input,hit,flare,dash,...p}) => p) }; }
-function broadcast(r: Room) { const msg = JSON.stringify({ type:'SNAPSHOT', room:snapshot(r) }); for (const p of r.players.values()) if (p.ws.readyState === WebSocket.OPEN) p.ws.send(msg); }
-function reset(r: Room) { let i=1; for (const p of r.players.values()) { const [x,z] = p.role === 'ghost' ? [7,-5] : [[-5,4],[-8,-4],[4,8],[-2,-9]][(i++ - 1) % 4]; Object.assign(p,{x,z,y:0,status:'ALIVE',hp:p.role==='ghost'?999:100,stamina:100,cooldowns:[0,0],flare:0,dash:0,hit:0,flareActive:false,dashActive:false}); } }
-function step(r: Room) { r.tick++; if (r.phase === 'COUNTDOWN' && (r.countdown -= dt) <= 0) { r.phase='IN_MATCH'; reset(r); return; } if (r.phase !== 'IN_MATCH') return; const ps=[...r.players.values()], gs=ps.filter(p=>p.role==='ghost'), ss=ps.filter(p=>p.role==='survivor'); for (const p of ps) { p.cooldowns[0]=Math.max(0,p.cooldowns[0]-dt); p.cooldowns[1]=Math.max(0,p.cooldowns[1]-dt); p.hit=Math.max(0,p.hit-dt); if (p.flare>0) p.flare=Math.max(0,p.flare-dt); if (p.dash>0) p.dash=Math.max(0,p.dash-dt); p.flareActive=p.flare>0; p.dashActive=p.dash>0; if(p.status!=='ALIVE') continue; const i=p.input, m=Math.hypot(i.moveX,i.moveZ), nx=m>1?i.moveX/m:i.moveX, nz=m>1?i.moveZ/m:i.moveZ; p.yaw=Number.isFinite(i.yaw)?i.yaw:p.yaw; if(i.abilitySlot===0){if(p.cooldowns[0]<=0){p.cooldowns[0]=p.role==='ghost'?5:8;p.role==='ghost'?p.dash=.32:p.flare=2.5;}i.abilitySlot=null;} const sprint=i.sprint&&m>.05&&p.stamina>2;p.stamina=Math.max(0,Math.min(100,p.stamina+(sprint?-26:16)*dt)); const speed=p.role==='ghost'&&p.dash>0?15.5:sprint?7.4:p.role==='ghost'?5.8:5.2;p.x=Math.max(-limit,Math.min(limit,p.x+nx*speed*dt));p.z=Math.max(-limit,Math.min(limit,p.z+nz*speed*dt)); } for(const g of gs) for(const s of ss) if(s.status==='ALIVE'&&s.hit<=0&&Math.hypot(g.x-s.x,g.z-s.z)<1.35){s.hp=Math.max(0,s.hp-50);s.hit=1.5;if(!s.hp)s.status='DOWNED';} if(ss.length&&ss.every(s=>s.status!=='ALIVE')){r.phase='END_SCREEN';r.winner='GHOST';} }
-wss.on('connection', ws => { const id=crypto.randomUUID().slice(0,8); let room: Room|null=null; send(ws,{type:'WELCOME',playerId:id}); ws.on('message', raw => { let msg: ClientMessage; try{msg=JSON.parse(String(raw));}catch{return;} if(msg.type==='CREATE_ROOM'){room={code:code(),hostId:id,phase:'LOBBY',tick:0,countdown:0,winner:null,players:new Map()};room.players.set(id,player(id,ws,msg.name,msg.role,msg.ghostId,0));rooms.set(room.code,room);broadcast(room);return;} if(msg.type==='JOIN_ROOM'){const r=rooms.get(msg.code.trim().toUpperCase());if(!r)return send(ws,{type:'ERROR',message:'Room not found.'});if(r.players.size>=5)return send(ws,{type:'ERROR',message:'Room is full (5/5).'});const role=roleAvailable(r,msg.role)?msg.role:roleAvailable(r,'survivor')?'survivor':'ghost';if(!roleAvailable(r,role))return send(ws,{type:'ERROR',message:'Role slot unavailable.'});room=r;r.players.set(id,player(id,ws,msg.name,role,msg.ghostId,r.players.size));broadcast(r);return;} if(!room)return;const me=room.players.get(id);if(!me)return; if(msg.type==='SELECT_LOADOUT'&&room.phase==='LOBBY'){if(roleAvailable(room,msg.role,id))me.role=msg.role;me.ghostId=msg.ghostId;broadcast(room);} else if(msg.type==='START_MATCH'&&room.hostId===id){room.phase='COUNTDOWN';room.countdown=2;broadcast(room);} else if(msg.type==='RESTART_ROOM'&&room.hostId===id){room.phase='LOBBY';room.winner=null;reset(room);broadcast(room);} else if(msg.type==='INPUT')me.input={moveX:Math.max(-1,Math.min(1,msg.input.moveX||0)),moveZ:Math.max(-1,Math.min(1,msg.input.moveZ||0)),yaw:msg.input.yaw||0,sprint:Boolean(msg.input.sprint),abilitySlot:msg.input.abilitySlot??me.input.abilitySlot}; }); ws.on('close',()=>{if(!room)return;room.players.delete(id);if(!room.players.size)rooms.delete(room.code);else{if(room.hostId===id)room.hostId=room.players.keys().next().value!;broadcast(room);}}); });
-setInterval(()=>{for(const r of rooms.values()){step(r);if(r.phase==='COUNTDOWN'||r.phase==='IN_MATCH'||r.phase==='END_SCREEN')broadcast(r);}},50);
+
+const blankInput = (): PlayerInput => ({
+  moveX: 0,
+  moveY: 0,
+  moveZ: 0,
+  yaw: 0,
+  pitch: 0,
+  sprint: false,
+  abilitySlot: null,
+  fire: false,
+  interact: false,
+});
+
+function genCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let c = '';
+  for (let i = 0; i < 4; i++) c += chars[crypto.randomInt(chars.length)];
+  return rooms.has(c) ? genCode() : c;
+}
+
+function send(ws: WebSocket, msg: ServerMessage) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+
+function pushNotice(r: Room, text: string, duration = 2.8) {
+  r.notice = text;
+  r.noticeUntil = r.timeSec + duration;
+}
+
+function shuffle<T>(items: readonly T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(i + 1);
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function initialUsesLeft(role: Role | null, sClass: SurvivorClass | null): [number, number, number, number, number] {
+  if (role === 'ghost') {
+    // [Teleport (2/60s rolling), Wall Phase (4), Hypnotize (3), Lure (inf), Anti-Grav (inf)]
+    return [2, 4, 3, -1, -1];
+  }
+  // Survivors: Slot 0 is class active ability
+  if (sClass === 'veil' || sClass === 'warden') return [3, -1, -1, -1, -1];
+  return [-1, -1, -1, -1, -1];
+}
+
+function freshKeys(): KeySnapshot[] {
+  return KEY_SPAWNS.map((k) => ({ ...k, pickedUpBy: null }));
+}
+
+function freshEscapeDoors(): EscapeDoorSnapshot[] {
+  return ESCAPE_DOOR_DEFS.map((d) => ({ ...d, unlocked: false }));
+}
+
+function spawnFor(role: Role | null, index: number) {
+  return role === 'ghost' ? GHOST_SPAWN : SURVIVOR_SPAWNS[index % SURVIVOR_SPAWNS.length];
+}
+
+function assignRandomRolesAndKits(r: Room): void {
+  const all = [...r.players.values()];
+  if (all.length === 0) return;
+
+  // Prune disconnected IDs from recentGhostIds
+  r.recentGhostIds = r.recentGhostIds.filter((pid) => r.players.has(pid));
+
+  // Fairness / anti-repeat: prefer players who haven't been Ghost recently
+  let eligible = all.filter((p) => !r.recentGhostIds.includes(p.id));
+  if (eligible.length === 0 && all.length > 1) {
+    const lastGhostId = r.recentGhostIds[r.recentGhostIds.length - 1];
+    eligible = all.filter((p) => p.id !== lastGhostId);
+  }
+  if (eligible.length === 0) eligible = all;
+
+  const ghostPlayer = eligible[crypto.randomInt(eligible.length)];
+  const ghostId = GHOST_IDS[crypto.randomInt(GHOST_IDS.length)];
+
+  // Track recentGhostIds (most recent at end), capped to players.size - 1
+  r.recentGhostIds = r.recentGhostIds.filter((pid) => pid !== ghostPlayer.id);
+  r.recentGhostIds.push(ghostPlayer.id);
+  const maxHistory = Math.max(1, all.length - 1);
+  if (r.recentGhostIds.length > maxHistory) {
+    r.recentGhostIds = r.recentGhostIds.slice(r.recentGhostIds.length - maxHistory);
+  }
+
+  ghostPlayer.role = 'ghost';
+  ghostPlayer.ghostId = ghostId;
+  ghostPlayer.survivorClass = null;
+
+  const survivors = shuffle(all.filter((p) => p.id !== ghostPlayer.id));
+  const shuffledClasses = shuffle(SURVIVOR_CLASSES);
+  survivors.forEach((s, idx) => {
+    s.role = 'survivor';
+    s.ghostId = null;
+    s.survivorClass = shuffledClasses[idx % shuffledClasses.length];
+  });
+}
+
+function createPlayer(id: string, ws: WebSocket, name: string, index: number): Player {
+  const sp = SURVIVOR_SPAWNS[index % SURVIVOR_SPAWNS.length];
+  return {
+    id,
+    ws,
+    name: name.trim().slice(0, 16) || `Player_${id}`,
+    role: null,
+    ghostId: null,
+    survivorClass: null,
+    status: 'ALIVE',
+    x: sp.x,
+    y: sp.y,
+    z: sp.z,
+    vy: 0,
+    yaw: sp.yaw,
+    pitch: 0,
+    hp: 100,
+    stamina: 100,
+    cooldowns: [0, 0, 0, 0, 0],
+    usesLeft: [-1, -1, -1, -1, -1],
+    weaponCooldown: 0,
+    flareActive: false,
+    dashActive: false,
+    antiGravActive: false,
+    antiGravTime: 0,
+    hiddenSpotId: null,
+    flashlightOn: false,
+    hasKey: false,
+    invisibleUntil: 0,
+    frozenUntil: 0,
+    hypnotizedUntil: 0,
+    hypnotizedByX: 0,
+    hypnotizedByY: 0,
+    hypnotizedByZ: 0,
+    wallPhaseUntil: 0,
+    teleportPendingUntil: 0,
+    radarPulseUntil: 0,
+    hit: 0,
+    antiGrav: 0,
+    pendingAbility: null,
+    pendingFire: false,
+    pendingInteract: false,
+    teleportHistory: [],
+    teleportTarget: null,
+    lureCycle: 0,
+    input: blankInput(),
+  };
+}
+
+function snapshot(r: Room): RoomSnapshot {
+  const maskLobby = r.phase === 'LOBBY';
+  return {
+    code: r.code,
+    phase: r.phase,
+    tick: r.tick,
+    serverTime: Number(r.timeSec.toFixed(2)),
+    hostId: r.hostId,
+    winner: r.winner,
+    openedSpotId: r.openedSpotId,
+    openedSpotTimer: Number(r.openedSpotTimer.toFixed(2)),
+    openDoors: [...r.openDoors],
+    keys: r.keys,
+    escapeDoors: r.escapeDoors,
+    projectiles: r.projectiles.map(({ ownerId, traveled, maxDist, damage, ...pr }) => pr),
+    events: r.events,
+    healPulseUntil: Number(r.healPulseUntil.toFixed(2)),
+    lastHealedIds: r.timeSec < r.healPulseUntil ? r.lastHealedIds : [],
+    notice: r.notice && r.timeSec < r.noticeUntil ? r.notice : null,
+    noticeUntil: Number(r.noticeUntil.toFixed(2)),
+    players: [...r.players.values()].map(
+      ({
+        ws,
+        input,
+        vy,
+        hit,
+        antiGrav,
+        pendingAbility,
+        pendingFire,
+        pendingInteract,
+        teleportHistory,
+        teleportTarget,
+        lureCycle,
+        ...p
+      }) =>
+        maskLobby
+          ? { ...p, role: null, ghostId: null, survivorClass: null }
+          : p
+    ),
+  };
+}
+
+function broadcast(r: Room) {
+  const msg = JSON.stringify({ type: 'SNAPSHOT', room: snapshot(r) } satisfies ServerMessage);
+  for (const p of r.players.values()) {
+    if (p.ws.readyState === WebSocket.OPEN) p.ws.send(msg);
+  }
+}
+
+function resetMatchEntities(r: Room, clearRoles = false) {
+  let survivorIndex = 0;
+  r.timeSec = 0;
+  r.openedSpotId = null;
+  r.openedSpotTimer = 0;
+  r.openDoors.clear();
+  r.keys = freshKeys();
+  r.escapeDoors = freshEscapeDoors();
+  r.projectiles = [];
+  r.events = [];
+  r.healPulseUntil = 0;
+  r.lastHealedIds = [];
+  r.notice = null;
+  r.noticeUntil = 0;
+
+  for (const p of r.players.values()) {
+    if (clearRoles) {
+      p.role = null;
+      p.ghostId = null;
+      p.survivorClass = null;
+    }
+    const sp = spawnFor(p.role, survivorIndex);
+    if (p.role !== 'ghost') survivorIndex++;
+    Object.assign(p, {
+      x: sp.x,
+      y: sp.y,
+      z: sp.z,
+      vy: 0,
+      yaw: sp.yaw,
+      pitch: 0,
+      status: 'ALIVE',
+      hp: p.role === 'ghost' ? 999 : 100,
+      stamina: 100,
+      cooldowns: [0, 0, 0, 0, 0] as [number, number, number, number, number],
+      usesLeft: initialUsesLeft(p.role, p.survivorClass),
+      weaponCooldown: 0,
+      hit: 0,
+      antiGrav: 0,
+      flareActive: false,
+      dashActive: false,
+      antiGravActive: false,
+      antiGravTime: 0,
+      hiddenSpotId: null,
+      flashlightOn: p.role === 'survivor',
+      hasKey: false,
+      invisibleUntil: 0,
+      frozenUntil: 0,
+      hypnotizedUntil: 0,
+      wallPhaseUntil: 0,
+      teleportPendingUntil: 0,
+      radarPulseUntil: 0,
+      pendingAbility: null,
+      pendingFire: false,
+      pendingInteract: false,
+      teleportHistory: [],
+      teleportTarget: null,
+      lureCycle: 0,
+      input: blankInput(),
+    });
+  }
+}
+
+function damageSurvivor(r: Room, s: Player, amount: number): void {
+  if (s.hit > 0 || s.status === 'DEAD' || s.status === 'ESCAPED') return;
+  s.hp = Math.max(0, s.hp - amount);
+  s.hit = 0.55;
+  // Taking damage snaps Survivor out of hypnosis!
+  if (s.hypnotizedUntil > r.timeSec) s.hypnotizedUntil = 0;
+  r.events.push({
+    kind: 'hit_spark',
+    id: crypto.randomUUID().slice(0, 6),
+    x: s.x,
+    y: s.y + 1.2,
+    z: s.z,
+    until: r.timeSec + 0.5,
+  });
+  if (s.hp <= 0) {
+    s.status = 'DEAD';
+    s.hiddenSpotId = null;
+    s.flashlightOn = false;
+    s.invisibleUntil = 0;
+    s.hypnotizedUntil = 0;
+    pushNotice(r, `${s.name} was eliminated!`);
+  }
+}
+
+function lookVector(yaw: number, pitch: number): { x: number; y: number; z: number } {
+  const cp = Math.cos(pitch);
+  return {
+    x: -Math.sin(yaw) * cp,
+    y: Math.sin(pitch),
+    z: -Math.cos(yaw) * cp,
+  };
+}
+
+function handleSurvivorAbility(r: Room, p: Player, gs: Player[], ss: Player[]): void {
+  if (p.cooldowns[0] > 0) return;
+
+  if (p.survivorClass === 'tracker') {
+    p.cooldowns[0] = 8.0;
+    p.radarPulseUntil = r.timeSec + 2.5;
+    return;
+  }
+
+  if (p.survivorClass === 'medic') {
+    // +35 HP to self and any alive/hidden survivors within 5m (25s cooldown, server-authoritative)
+    p.cooldowns[0] = 25.0;
+    const healedIds: string[] = [];
+    for (const s of ss) {
+      if (s.status !== 'ALIVE' && s.status !== 'HIDDEN') continue;
+      const dist = Math.hypot(s.x - p.x, s.y - p.y, s.z - p.z);
+      if (dist <= 5.0) {
+        s.hp = Math.min(100, s.hp + 35);
+        healedIds.push(s.id);
+      }
+    }
+    r.healPulseUntil = r.timeSec + 2.2;
+    r.lastHealedIds = healedIds;
+    r.events.push({
+      kind: 'heal_pulse',
+      id: crypto.randomUUID().slice(0, 6),
+      x: p.x,
+      y: p.y + 0.15,
+      z: p.z,
+      radius: 5.0,
+      until: r.timeSec + 2.2,
+    });
+    pushNotice(r, `${p.name} used Medic Heal (${healedIds.length} healed, +35 HP)!`, 2.6);
+    return;
+  }
+
+  if (p.survivorClass === 'veil') {
+    if (p.usesLeft[0] <= 0) return;
+    p.usesLeft[0] -= 1;
+    p.cooldowns[0] = 30.0;
+    p.invisibleUntil = r.timeSec + 10.0;
+    p.flashlightOn = false;
+    return;
+  }
+
+  if (p.survivorClass === 'warden') {
+    if (p.usesLeft[0] <= 0) return;
+    const g = gs[0];
+    if (!g) return;
+    const dist = Math.hypot(g.x - p.x, g.y - p.y, g.z - p.z);
+    const hasLOS =
+      dist <= 18.0 &&
+      hasLineOfSight(
+        p.x,
+        p.y + SURVIVOR_EYE_HEIGHT,
+        p.z,
+        g.x,
+        g.y + GHOST_EYE_HEIGHT,
+        g.z,
+        r.openDoors
+      );
+    if (!hasLOS) {
+      pushNotice(r, 'No direct line-of-sight to Ghost (<=18m)!', 1.8);
+      return;
+    }
+    p.usesLeft[0] -= 1;
+    p.cooldowns[0] = 30.0;
+    g.frozenUntil = r.timeSec + 10.0;
+    g.antiGrav = 0;
+    g.antiGravActive = false;
+    g.teleportTarget = null;
+    g.teleportPendingUntil = 0;
+    pushNotice(r, `GHOST FROZEN for 10s by ${p.name}!`, 3.0);
+  }
+}
+
+function handleGhostAbility(r: Room, p: Player, slot: 0 | 1 | 2 | 3 | 4, ss: Player[]): void {
+  if (p.frozenUntil > r.timeSec) return;
+
+  // Slot 0: Survivor Teleport (max 2 uses per rolling 60s window!)
+  if (slot === 0) {
+    p.teleportHistory = p.teleportHistory.filter((t) => r.timeSec - t < 60.0);
+    if (p.teleportHistory.length >= 2 || p.teleportPendingUntil > r.timeSec) return;
+
+    const targets = ss.filter((s) => s.status === 'ALIVE' || s.status === 'HIDDEN');
+    if (!targets.length) return;
+    // Prefer visible/non-hidden targets; fallback to any alive/hidden
+    const visible = targets.filter((s) => s.status === 'ALIVE' && s.invisibleUntil <= r.timeSec);
+    const pool = visible.length ? visible : targets;
+    pool.sort(
+      (a, b) =>
+        Math.hypot(a.x - p.x, a.y - p.y, a.z - p.z) -
+        Math.hypot(b.x - p.x, b.y - p.y, b.z - p.z)
+    );
+    const tgt = pool[pool.length > 1 ? 0 : 0];
+    p.teleportHistory.push(r.timeSec);
+    p.usesLeft[0] = Math.max(0, 2 - p.teleportHistory.length);
+    p.teleportTarget = { x: tgt.x, y: tgt.y, z: tgt.z };
+    p.teleportPendingUntil = r.timeSec + 0.6;
+    r.events.push({
+      kind: 'teleport_warn',
+      id: crypto.randomUUID().slice(0, 6),
+      x: tgt.x,
+      y: tgt.y,
+      z: tgt.z,
+      until: r.timeSec + 0.85,
+    });
+    return;
+  }
+
+  // Slot 1: Wall Phase (4 uses/match, 20s cd, 2.5s duration)
+  if (slot === 1) {
+    if (p.cooldowns[1] > 0 || p.usesLeft[1] <= 0) return;
+    p.usesLeft[1] -= 1;
+    p.cooldowns[1] = 20.0;
+    p.wallPhaseUntil = r.timeSec + 2.5;
+    return;
+  }
+
+  // Slot 2: Hypnotize (3 uses/match, 60s cd, 12m gaze -> 10s hypnotize!)
+  if (slot === 2) {
+    if (p.cooldowns[2] > 0 || p.usesLeft[2] <= 0) return;
+    const look = lookVector(p.yaw, p.pitch);
+    let bestTarget: Player | null = null;
+    let bestScore = -1;
+    for (const s of ss) {
+      if (s.status !== 'ALIVE' || s.invisibleUntil > r.timeSec) continue;
+      const dx = s.x - p.x;
+      const dy = s.y + 1.0 - (p.y + GHOST_EYE_HEIGHT);
+      const dz = s.z - p.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > 12.0 || dist < 0.01) continue;
+      const dot = (dx * look.x + dy * look.y + dz * look.z) / dist;
+      if (dot < 0.72) continue; // ~44° half-cone gaze
+      if (!hasLineOfSight(p.x, p.y + GHOST_EYE_HEIGHT, p.z, s.x, s.y + 1.1, s.z, r.openDoors)) {
+        continue;
+      }
+      if (dot > bestScore) {
+        bestScore = dot;
+        bestTarget = s;
+      }
+    }
+    if (!bestTarget) {
+      pushNotice(r, 'No visible Survivor in Hypnotize gaze (12m)!', 1.6);
+      return;
+    }
+    p.usesLeft[2] -= 1;
+    p.cooldowns[2] = 60.0;
+    bestTarget.hypnotizedUntil = r.timeSec + 10.0;
+    bestTarget.hypnotizedByX = p.x;
+    bestTarget.hypnotizedByY = p.y;
+    bestTarget.hypnotizedByZ = p.z;
+    pushNotice(r, `${bestTarget.name} is HYPNOTIZED for 10s!`, 2.6);
+    return;
+  }
+
+  // Slot 3: Lure / Mimic Sound (12s cd, up to 20m away)
+  if (slot === 3) {
+    if (p.cooldowns[3] > 0) return;
+    p.cooldowns[3] = 12.0;
+    const look = lookVector(p.yaw, p.pitch);
+    const hit = raycastSolid(
+      p.x,
+      p.y + GHOST_EYE_HEIGHT,
+      p.z,
+      look.x,
+      look.y,
+      look.z,
+      20.0,
+      r.openDoors
+    );
+    const sound = LURE_SOUNDS[p.lureCycle++ % LURE_SOUNDS.length];
+    r.events.push({
+      kind: 'lure_sound',
+      id: crypto.randomUUID().slice(0, 6),
+      x: hit.x,
+      y: hit.y,
+      z: hit.z,
+      sound,
+      until: r.timeSec + 2.2,
+    });
+    return;
+  }
+
+  // Slot 4: Anti-Gravity Vertical Float (14s cd, 4.5s duration)
+  if (slot === 4) {
+    if (p.cooldowns[4] > 0) return;
+    p.cooldowns[4] = ANTIGRAV_COOLDOWN;
+    p.antiGrav = ANTIGRAV_DURATION;
+    p.antiGravActive = true;
+    p.antiGravTime = ANTIGRAV_DURATION;
+  }
+}
+
+function handleGhostFire(r: Room, g: Player): void {
+  if (g.frozenUntil > r.timeSec || g.weaponCooldown > 0) return;
+  g.weaponCooldown = 1.8;
+  const look = lookVector(g.yaw, g.pitch);
+  const speed = 34.0;
+  r.projectiles.push({
+    id: crypto.randomUUID().slice(0, 6),
+    ownerId: g.id,
+    x: g.x + look.x * 0.65,
+    y: g.y + GHOST_EYE_HEIGHT + look.y * 0.55 - 0.12,
+    z: g.z + look.z * 0.65,
+    vx: look.x * speed,
+    vy: look.y * speed,
+    vz: look.z * speed,
+    traveled: 0,
+    maxDist: 26.0,
+    damage: 38, // 35-40 HP per hit!
+  });
+}
+
+function handleInteract(r: Room, p: Player, survivors: Player[]): void {
+  if (p.role === 'survivor') {
+    if (p.status === 'HIDDEN' && p.hiddenSpotId) {
+      const spot = HIDING_SPOTS.find((s) => s.id === p.hiddenSpotId);
+      p.status = 'ALIVE';
+      p.hiddenSpotId = null;
+      p.flashlightOn = p.invisibleUntil <= r.timeSec;
+      if (spot) {
+        p.x = spot.exitX;
+        p.y = spot.exitY;
+        p.z = spot.exitZ;
+        p.vy = 0;
+        p.yaw = spot.yaw;
+        r.openedSpotId = spot.id;
+        r.openedSpotTimer = 0.85;
+      }
+      return;
+    }
+    if (p.status !== 'ALIVE') return;
+
+    // 1. Check nearby Key pickup
+    for (const k of r.keys) {
+      if (k.pickedUpBy) continue;
+      if (Math.abs(p.y - k.y) > 1.8) continue;
+      if (Math.hypot(p.x - k.x, p.z - k.z) <= KEY_INTERACT_RANGE) {
+        k.pickedUpBy = p.id;
+        p.hasKey = true;
+        pushNotice(r, `${p.name} found the ${k.label}!`, 3.2);
+        return;
+      }
+    }
+
+    // 2. Check nearby Hidden Escape Door
+    for (const ed of r.escapeDoors) {
+      if (Math.abs(p.y - ed.y) > 1.8) continue;
+      if (Math.hypot(p.x - ed.x, p.z - ed.z) <= ESCAPE_INTERACT_RANGE) {
+        if (!ed.unlocked) {
+          if (p.hasKey) {
+            ed.unlocked = true;
+            p.hasKey = false;
+            pushNotice(r, `${p.name} UNLOCKED ${ed.label}! ESCAPE NOW!`, 4.0);
+          } else {
+            pushNotice(r, `Hidden Escape Door locked — find a Key first!`, 2.2);
+          }
+          return;
+        } else {
+          // Unlocked escape door -> Survivor escapes & Survivors win!
+          p.status = 'ESCAPED';
+          r.phase = 'END_SCREEN';
+          r.winner = 'SURVIVORS';
+          pushNotice(r, `${p.name} ESCAPED! SURVIVORS WIN!`, 8.0);
+          return;
+        }
+      }
+    }
+
+    // 3. Door or Hiding Spot (whichever is closer)
+    const occupied = new Set<string>();
+    for (const s of survivors) {
+      if (s.status === 'HIDDEN' && s.hiddenSpotId) occupied.add(s.hiddenSpotId);
+    }
+    const spot = findNearestHidingSpot(p.x, p.y, p.z, HIDE_INTERACT_RANGE, occupied);
+    const door = findNearestDoor(p.x, p.y, p.z, DOOR_INTERACT_RANGE);
+    const spotDist = spot ? Math.hypot(p.x - spot.x, p.z - spot.z) : Infinity;
+    const doorDist = door ? Math.hypot(p.x - door.x, p.z - door.z) : Infinity;
+    if (door && doorDist < spotDist) {
+      if (r.openDoors.has(door.id)) r.openDoors.delete(door.id);
+      else r.openDoors.add(door.id);
+      return;
+    }
+    if (!spot) return;
+    p.status = 'HIDDEN';
+    p.hiddenSpotId = spot.id;
+    p.flashlightOn = false;
+    p.x = spot.insideX;
+    p.y = spot.insideY;
+    p.z = spot.insideZ;
+    p.vy = 0;
+    p.yaw = spot.yaw;
+    r.openedSpotId = spot.id;
+    r.openedSpotTimer = 0.7;
+    return;
+  }
+
+  // Ghost interact (door or inspect hiding spot)
+  if (p.frozenUntil > r.timeSec) return;
+  const spot = findNearestHidingSpot(p.x, p.y, p.z, INSPECT_INTERACT_RANGE);
+  const door = findNearestDoor(p.x, p.y, p.z, DOOR_INTERACT_RANGE);
+  const spotDist = spot ? Math.hypot(p.x - spot.x, p.z - spot.z) : Infinity;
+  const doorDist = door ? Math.hypot(p.x - door.x, p.z - door.z) : Infinity;
+  if (door && doorDist < spotDist) {
+    if (r.openDoors.has(door.id)) r.openDoors.delete(door.id);
+    else r.openDoors.add(door.id);
+    return;
+  }
+  if (!spot) return;
+  r.openedSpotId = spot.id;
+  r.openedSpotTimer = 1.6;
+  for (const s of survivors) {
+    if (s.status === 'HIDDEN' && s.hiddenSpotId === spot.id) {
+      s.status = 'ALIVE';
+      s.hiddenSpotId = null;
+      s.flashlightOn = s.invisibleUntil <= r.timeSec;
+      s.x = spot.exitX;
+      s.y = spot.exitY;
+      s.z = spot.exitZ;
+      s.vy = 0;
+      damageSurvivor(r, s, 40);
+    }
+  }
+}
+
+function step(r: Room) {
+  r.tick++;
+  if (r.phase === 'COUNTDOWN') {
+    r.countdown -= dt;
+    if (r.countdown <= 0) {
+      r.phase = 'IN_MATCH';
+      resetMatchEntities(r, false);
+    }
+    return;
+  }
+  if (r.phase !== 'IN_MATCH') return;
+
+  r.timeSec += dt;
+  r.events = r.events.filter((e) => e.until > r.timeSec);
+
+  if (r.openedSpotTimer > 0) {
+    r.openedSpotTimer = Math.max(0, r.openedSpotTimer - dt);
+    if (r.openedSpotTimer === 0) r.openedSpotId = null;
+  }
+
+  const ps = [...r.players.values()];
+  const gs = ps.filter((p) => p.role === 'ghost');
+  const ss = ps.filter((p) => p.role === 'survivor');
+  const primaryGhost = gs[0] ?? null;
+
+  for (const p of ps) {
+    for (let k = 0; k < 5; k++) p.cooldowns[k] = Math.max(0, p.cooldowns[k] - dt);
+    p.weaponCooldown = Math.max(0, p.weaponCooldown - dt);
+    p.hit = Math.max(0, p.hit - dt);
+    if (p.antiGrav > 0) p.antiGrav = Math.max(0, p.antiGrav - dt);
+    p.antiGravActive = p.role === 'ghost' && p.antiGrav > 0;
+    p.antiGravTime = p.antiGravActive ? p.antiGrav : 0;
+
+    // Rolling 60s window for Ghost Teleport (2 uses per 60s!)
+    if (p.role === 'ghost') {
+      p.teleportHistory = p.teleportHistory.filter((t) => r.timeSec - t < 60.0);
+      p.usesLeft[0] = Math.max(0, 2 - p.teleportHistory.length);
+      p.cooldowns[0] =
+        p.usesLeft[0] === 0 && p.teleportHistory.length > 0
+          ? Math.max(0, 60.0 - (r.timeSec - p.teleportHistory[0]))
+          : 0;
+
+      // Finish pending dark-smoke teleport arrival
+      if (p.teleportTarget && r.timeSec >= p.teleportPendingUntil) {
+        p.x = p.teleportTarget.x;
+        p.y = p.teleportTarget.y;
+        p.z = p.teleportTarget.z;
+        p.vy = 0;
+        p.teleportTarget = null;
+        p.teleportPendingUntil = 0;
+      }
+    }
+
+    if (p.role === 'survivor') {
+      // Automatically restore flashlight when Veil invisibility ends
+      if (p.status === 'ALIVE' && p.invisibleUntil <= r.timeSec) {
+        p.flashlightOn = true;
+      }
+    }
+
+    if (p.status === 'DEAD' || p.status === 'ESCAPED') {
+      p.pendingAbility = null;
+      p.pendingFire = false;
+      p.pendingInteract = false;
+      continue;
+    }
+
+    const i = p.input;
+    p.yaw = Number.isFinite(i.yaw) ? i.yaw : p.yaw;
+    p.pitch = Number.isFinite(i.pitch) ? Math.max(-1.2, Math.min(1.2, i.pitch)) : p.pitch;
+
+    if (p.pendingInteract) {
+      p.pendingInteract = false;
+      handleInteract(r, p, ss);
+    }
+
+    if (p.status === 'HIDDEN') {
+      p.pendingAbility = null;
+      p.pendingFire = false;
+      p.flashlightOn = false;
+      p.stamina = Math.min(100, p.stamina + 14 * dt);
+      continue;
+    }
+
+    if (p.pendingAbility !== null) {
+      const slot = p.pendingAbility;
+      p.pendingAbility = null;
+      if (p.role === 'survivor' && slot === 0) {
+        handleSurvivorAbility(r, p, gs, ss);
+      } else if (p.role === 'ghost') {
+        handleGhostAbility(r, p, slot, ss);
+      }
+    }
+
+    if (p.pendingFire) {
+      p.pendingFire = false;
+      if (p.role === 'ghost') handleGhostFire(r, p);
+    }
+
+    // Frozen Ghost cannot move!
+    if (p.role === 'ghost' && p.frozenUntil > r.timeSec) {
+      p.antiGravActive = false;
+      continue;
+    }
+
+    // Hypnotized Survivor walks slowly toward the Ghost!
+    let nx = 0;
+    let nz = 0;
+    let moveY = 0;
+    let speed = p.role === 'ghost' ? GHOST_BASE_SPEED : SURVIVOR_BASE_SPEED;
+    const isHypnotized = p.role === 'survivor' && p.hypnotizedUntil > r.timeSec;
+
+    if (isHypnotized && primaryGhost) {
+      p.hypnotizedByX = primaryGhost.x;
+      p.hypnotizedByY = primaryGhost.y;
+      p.hypnotizedByZ = primaryGhost.z;
+      const dx = primaryGhost.x - p.x;
+      const dz = primaryGhost.z - p.z;
+      const d = Math.hypot(dx, dz) || 1;
+      nx = dx / d;
+      nz = dz / d;
+      speed = 2.6;
+    } else {
+      const m = Math.hypot(i.moveX, i.moveZ);
+      nx = m > 1 ? i.moveX / m : i.moveX;
+      nz = m > 1 ? i.moveZ / m : i.moveZ;
+      moveY = p.antiGravActive ? Math.max(-1, Math.min(1, i.moveY)) : 0;
+
+      const sprint = i.sprint && m > 0.05 && p.stamina > 2;
+      p.stamina = Math.max(0, Math.min(100, p.stamina + (sprint ? -24 : 16) * dt));
+      if (p.role === 'ghost') {
+        speed = sprint ? 9.6 : GHOST_BASE_SPEED; // 1.5x base survivor speed!
+      } else {
+        speed = sprint ? 6.8 : SURVIVOR_BASE_SPEED;
+      }
+    }
+
+    const radius = p.role === 'ghost' ? GHOST_RADIUS : SURVIVOR_RADIUS;
+    const wallPhase = p.role === 'ghost' && p.wallPhaseUntil > r.timeSec;
+    stepCharacterPhysics(p, nx, moveY, nz, speed, radius, dt, p.antiGravActive, r.openDoors, wallPhase);
+
+    if (p.role === 'ghost') {
+      p.y = Math.max(0, Math.min(MAX_GHOST_Y, p.y));
+    }
+
+    // Walking directly through an unlocked Hidden Escape Door escapes immediately!
+    if (p.role === 'survivor' && p.status === 'ALIVE') {
+      for (const ed of r.escapeDoors) {
+        if (ed.unlocked && Math.abs(p.y - ed.y) < 1.6 && Math.hypot(p.x - ed.x, p.z - ed.z) < 1.35) {
+          p.status = 'ESCAPED';
+          r.phase = 'END_SCREEN';
+          r.winner = 'SURVIVORS';
+          pushNotice(r, `${p.name} ESCAPED! SURVIVORS WIN!`, 8.0);
+          return;
+        }
+      }
+    }
+  }
+
+  // Step authoritative Ghost spectral projectiles (38 HP damage on hit!)
+  const remaining: ServerProjectile[] = [];
+  for (const pr of r.projectiles) {
+    const stepX = pr.vx * dt;
+    const stepY = pr.vy * dt;
+    const stepZ = pr.vz * dt;
+    const subSteps = 3;
+    let alive = true;
+
+    for (let sIdx = 0; sIdx < subSteps && alive; sIdx++) {
+      pr.x += stepX / subSteps;
+      pr.y += stepY / subSteps;
+      pr.z += stepZ / subSteps;
+      pr.traveled += Math.hypot(stepX, stepY, stepZ) / subSteps;
+
+      if (pr.traveled >= pr.maxDist || isPointBlockedBySolid(pr.x, pr.y, pr.z, r.openDoors)) {
+        r.events.push({
+          kind: 'hit_spark',
+          id: crypto.randomUUID().slice(0, 6),
+          x: pr.x,
+          y: pr.y,
+          z: pr.z,
+          until: r.timeSec + 0.35,
+        });
+        alive = false;
+        break;
+      }
+
+      for (const s of ss) {
+        if (s.status !== 'ALIVE') continue;
+        if (
+          Math.hypot(pr.x - s.x, pr.z - s.z) < 0.72 &&
+          pr.y >= s.y - 0.1 &&
+          pr.y <= s.y + 2.05
+        ) {
+          damageSurvivor(r, s, pr.damage);
+          alive = false;
+          break;
+        }
+      }
+    }
+    if (alive) remaining.push(pr);
+  }
+  r.projectiles = remaining;
+
+  // Ghost Win check: ALL survivors DEAD
+  if (r.phase === 'IN_MATCH' && ss.length > 0 && ss.every((s) => s.status === 'DEAD')) {
+    r.phase = 'END_SCREEN';
+    r.winner = 'GHOST';
+    pushNotice(r, 'All Survivors eliminated! GHOST WINS!', 8.0);
+  }
+}
+
+wss.on('connection', (ws) => {
+  const id = crypto.randomUUID().slice(0, 8);
+  let room: Room | null = null;
+  console.log(`[WS_OPEN] player=${id}`);
+  send(ws, { type: 'WELCOME', playerId: id });
+  ws.on('error', (error) => console.error(`[WS_ERROR] player=${id}`, error));
+
+  ws.on('message', (raw) => {
+    let msg: ClientMessage;
+    try {
+      msg = JSON.parse(String(raw)) as ClientMessage;
+    } catch (error) {
+      console.error(`[WS_ERROR] player=${id} invalid message`, error);
+      send(ws, { type: 'ERROR', message: 'Invalid message from client.' });
+      return;
+    }
+
+    if (msg.type === 'CREATE_ROOM') {
+      const cleanName = typeof msg.name === 'string' ? msg.name.trim().slice(0, 16) : '';
+      if (!cleanName) {
+        send(ws, { type: 'ERROR', message: 'Please enter a display name.' });
+        return;
+      }
+      room = {
+        code: genCode(),
+        hostId: id,
+        phase: 'LOBBY',
+        tick: 0,
+        timeSec: 0,
+        countdown: 0,
+        winner: null,
+        openedSpotId: null,
+        openedSpotTimer: 0,
+        openDoors: new Set(),
+        keys: freshKeys(),
+        escapeDoors: freshEscapeDoors(),
+        projectiles: [],
+        events: [],
+        healPulseUntil: 0,
+        lastHealedIds: [],
+        notice: null,
+        noticeUntil: 0,
+        recentGhostIds: [],
+        players: new Map(),
+      };
+      room.players.set(id, createPlayer(id, ws, cleanName, 0));
+      rooms.set(room.code, room);
+      console.log(`[CREATE_ROOM] player=${id} room=${room.code} name=${cleanName}`);
+      broadcast(room);
+      return;
+    }
+
+    if (msg.type === 'JOIN_ROOM') {
+      const cleanName = typeof msg.name === 'string' ? msg.name.trim().slice(0, 16) : '';
+      if (!cleanName) {
+        send(ws, { type: 'ERROR', message: 'Please enter a display name.' });
+        return;
+      }
+      const roomCode = (typeof msg.code === 'string' ? msg.code : '').trim().toUpperCase();
+      console.log(`[JOIN_ROOM] player=${id} room=${roomCode} name=${cleanName}`);
+      const joinedRoom = rooms.get(roomCode);
+      if (!joinedRoom) {
+        send(ws, { type: 'ERROR', message: 'Room not found.' });
+        return;
+      }
+      if (joinedRoom.phase !== 'LOBBY') {
+        send(ws, { type: 'ERROR', message: 'Match already in progress. Wait for the host to return to lobby.' });
+        return;
+      }
+      if (joinedRoom.players.size >= MAX_PLAYERS) {
+        send(ws, { type: 'ERROR', message: `Room is full (${MAX_PLAYERS}/${MAX_PLAYERS}).` });
+        return;
+      }
+      if (joinedRoom.deleteTimer) {
+        clearTimeout(joinedRoom.deleteTimer);
+        delete joinedRoom.deleteTimer;
+      }
+      room = joinedRoom;
+      room.players.set(id, createPlayer(id, ws, cleanName, room.players.size));
+      broadcast(room);
+      return;
+    }
+
+    if (!room) return;
+    const me = room.players.get(id);
+    if (!me) return;
+
+    if (msg.type === 'START_MATCH') {
+      if (room.hostId !== id) {
+        send(ws, { type: 'ERROR', message: 'Only the host can start the match.' });
+        return;
+      }
+      if (room.phase !== 'LOBBY') {
+        send(ws, { type: 'ERROR', message: 'Match already started.' });
+        return;
+      }
+      if (room.players.size < MIN_PLAYERS_TO_START) {
+        send(ws, { type: 'ERROR', message: `At least ${MIN_PLAYERS_TO_START} players are required to start.` });
+        return;
+      }
+      assignRandomRolesAndKits(room);
+      resetMatchEntities(room, false);
+      room.phase = 'COUNTDOWN';
+      room.countdown = 2;
+      console.log(
+        `[START_MATCH] room=${room.code} players=${room.players.size} assignments=${[...room.players.values()]
+          .map((p) => `${p.name}:${p.role}(${p.role === 'ghost' ? p.ghostId : p.survivorClass})`)
+          .join(',')}`
+      );
+      broadcast(room);
+    } else if (msg.type === 'RESTART_ROOM') {
+      if (room.hostId !== id) {
+        send(ws, { type: 'ERROR', message: 'Only the host can return the room to lobby.' });
+        return;
+      }
+      room.phase = 'LOBBY';
+      room.winner = null;
+      resetMatchEntities(room, true);
+      console.log(`[RESTART_ROOM] room=${room.code}`);
+      broadcast(room);
+    } else if (msg.type === 'INPUT' && room.phase === 'IN_MATCH') {
+      const inp = msg.input;
+      me.input = {
+        moveX: Math.max(-1, Math.min(1, Number.isFinite(inp.moveX) ? inp.moveX : 0)),
+        moveY: Math.max(-1, Math.min(1, Number.isFinite(inp.moveY) ? inp.moveY : 0)),
+        moveZ: Math.max(-1, Math.min(1, Number.isFinite(inp.moveZ) ? inp.moveZ : 0)),
+        yaw: Number.isFinite(inp.yaw) ? inp.yaw : me.yaw,
+        pitch: Number.isFinite(inp.pitch) ? inp.pitch : me.pitch,
+        sprint: Boolean(inp.sprint),
+        abilitySlot: null,
+        fire: false,
+        interact: false,
+      };
+      if (inp.abilitySlot !== null && inp.abilitySlot >= 0 && inp.abilitySlot <= 4) {
+        me.pendingAbility = inp.abilitySlot;
+      }
+      if (inp.fire) me.pendingFire = true;
+      if (inp.interact) me.pendingInteract = true;
+    }
+  });
+
+  ws.on('close', () => {
+    if (!room) return;
+    room.players.delete(id);
+    if (!room.players.size) {
+      room.deleteTimer = setTimeout(() => {
+        if (rooms.get(room!.code) === room && room!.players.size === 0) rooms.delete(room!.code);
+      }, 25_000);
+    } else {
+      if (room.hostId === id) room.hostId = room.players.keys().next().value!;
+      broadcast(room);
+    }
+  });
+});
+
+setInterval(() => {
+  for (const r of rooms.values()) {
+    step(r);
+    if (r.phase === 'COUNTDOWN' || r.phase === 'IN_MATCH' || r.phase === 'END_SCREEN') {
+      broadcast(r);
+    }
+  }
+}, 50);
+
 httpServer.listen(port, '0.0.0.0', () => console.log(`4v1 server running on port ${port}`));
