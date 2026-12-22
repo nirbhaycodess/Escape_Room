@@ -67,22 +67,85 @@ scene.add(ghost);
 
 const remoteRigs = new Map<string, { rig: ReturnType<typeof createSurvivorRig>; role: 'survivor' | 'ghost' }>();
 let latestRoom: RoomSnapshot | null = null;
-const network = new MatchClient(import.meta.env.VITE_WS_URL ?? import.meta.env.VITE_SERVER_URL ?? 'wss://escape-room-4.onrender.com', (room, error) => {
-  latestRoom = room;
-  const status = lobby.querySelector('#roomStatus');
-  if (!status) return;
-  if (error) status.textContent = error;
-  else if (room) status.textContent = `Room ${room.code} • ${room.players.length}/5 • ${room.phase}`;
-  else status.textContent = 'Connected. Create a room or join with a code.';
-});
-
 const lobby = document.createElement('div');
 lobby.style.cssText = 'position:fixed;inset:0;display:grid;place-items:center;background:rgba(3,5,10,.82);z-index:5;color:#e5e7eb;font:14px monospace;';
-lobby.innerHTML = '<form style="display:grid;gap:8px;width:260px;background:#111827;padding:20px;border:1px solid #374151;border-radius:10px"><strong>HORROR 4v1</strong><input name="name" placeholder="Your name" maxlength="16" required><input name="code" placeholder="Room code (join)"><select name="role"><option value="survivor">Survivor</option><option value="ghost">Ghost</option></select><select name="ghostId"><option value="plush_doll">Plush doll</option><option value="wraith">Wraith</option></select><button name="action" value="create">Create room</button><button name="action" value="join">Join room</button><button type="button" id="start">Start match</button><small id="roomStatus">Connecting…</small></form>';
+lobby.innerHTML = `
+  <form id="createJoin" style="display:grid;gap:8px;width:280px;background:#111827;padding:20px;border:1px solid #374151;border-radius:10px">
+    <strong>HORROR 4v1</strong>
+    <input name="name" placeholder="Your name" maxlength="16" required>
+    <input name="code" placeholder="Room code (join)">
+    <select name="role"><option value="survivor">Survivor</option><option value="ghost">Ghost</option></select>
+    <select name="ghostId"><option value="plush_doll">Plush doll</option><option value="wraith">Wraith</option></select>
+    <button type="submit" name="action" value="create">Create room</button>
+    <button type="submit" name="action" value="join">Join room</button>
+    <small id="connectionStatus" role="status">Connecting to the game server…</small>
+    <small id="roomStatus" role="status"></small>
+    <button type="button" id="retry" style="display:none">Wake Server / Reconnect</button>
+  </form>
+  <section id="roomView" style="display:none;gap:10px;width:300px;background:#111827;padding:20px;border:1px solid #374151;border-radius:10px">
+    <strong>ROOM LOBBY</strong>
+    <span>Room code: <b id="roomCode"></b></span>
+    <small id="playerCount"></small>
+    <ul id="playerList" style="margin:0;padding-left:20px"></ul>
+    <small id="roomConnectionStatus" role="status"></small>
+    <button type="button" id="start">Start Match</button>
+    <button type="button" id="retryRoom" style="display:none">Wake Server / Reconnect</button>
+  </section>`;
 document.body.appendChild(lobby);
-const form = lobby.querySelector('form')!;
-form.addEventListener('submit', (event) => { event.preventDefault(); const data = new FormData(form); const role = data.get('role') as 'survivor' | 'ghost'; const ghostId = data.get('ghostId') as 'plush_doll' | 'wraith'; if (data.get('action') === 'create') network.createRoom(String(data.get('name')), role, ghostId); else network.joinRoom(String(data.get('code')), String(data.get('name')), role, ghostId); });
-lobby.querySelector('#start')!.addEventListener('click', () => network.startMatch());
+const createJoin = lobby.querySelector('#createJoin') as HTMLFormElement;
+const roomView = lobby.querySelector('#roomView') as HTMLElement;
+const connectionStatus = lobby.querySelector('#connectionStatus') as HTMLElement;
+const roomConnectionStatus = lobby.querySelector('#roomConnectionStatus') as HTMLElement;
+const retryButtons = [lobby.querySelector('#retry'), lobby.querySelector('#retryRoom')] as HTMLButtonElement[];
+const submitButtons = [...createJoin.querySelectorAll('button[type="submit"]')] as HTMLButtonElement[];
+const startButton = lobby.querySelector('#start') as HTMLButtonElement;
+let connected = false;
+let network: MatchClient;
+const retry = () => network.reconnect();
+retryButtons.forEach((button) => button.addEventListener('click', retry));
+createJoin.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const data = new FormData(createJoin);
+  const role = data.get('role') as 'survivor' | 'ghost';
+  const ghostId = data.get('ghostId') as 'plush_doll' | 'wraith';
+  const action = (event.submitter as HTMLButtonElement | null)?.value ?? 'create';
+  if (action === 'create') network.createRoom(String(data.get('name')), role, ghostId);
+  else network.joinRoom(String(data.get('code')), String(data.get('name')), role, ghostId);
+});
+startButton.addEventListener('click', () => network.startMatch());
+
+network = new MatchClient(
+  import.meta.env.VITE_WS_URL
+    ?? import.meta.env.VITE_SERVER_URL
+    ?? 'wss://escape-room-4.onrender.com',
+  (room) => {
+    latestRoom = room;
+    createJoin.style.display = 'none';
+    roomView.style.display = 'grid';
+    (lobby.querySelector('#roomCode') as HTMLElement).textContent = room.code;
+    (lobby.querySelector('#playerCount') as HTMLElement).textContent = `${room.players.length}/5 players connected`;
+    const playerList = lobby.querySelector('#playerList') as HTMLUListElement;
+    playerList.replaceChildren(...room.players.map((player) => {
+      const item = document.createElement('li');
+      item.textContent = `${player.name} — ${player.role}${player.id === room.hostId ? ' (Host)' : ''}`;
+      return item;
+    }));
+    startButton.style.display = room.hostId === network.playerId ? 'block' : 'none';
+    startButton.disabled = !connected;
+  },
+  (state, message) => {
+    connected = state === 'connected';
+    connectionStatus.textContent = message;
+    roomConnectionStatus.textContent = message;
+    submitButtons.forEach((button) => { button.disabled = !connected; });
+    startButton.disabled = !connected;
+    retryButtons.forEach((button) => { button.style.display = state === 'disconnected' ? 'block' : 'none'; });
+  },
+  (message) => {
+    connectionStatus.textContent = message;
+    roomConnectionStatus.textContent = message;
+  },
+);
 
 // HUD overlay
 const hud = document.createElement('div');
