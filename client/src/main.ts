@@ -67,7 +67,14 @@ scene.add(ghost);
 
 const remoteRigs = new Map<string, { rig: ReturnType<typeof createSurvivorRig>; role: 'survivor' | 'ghost' }>();
 let latestRoom: RoomSnapshot | null = null;
-const network = new MatchClient(import.meta.env.VITE_WS_URL ?? import.meta.env.VITE_SERVER_URL ?? 'wss://escape-room-4.onrender.com', (room) => { latestRoom = room; });
+const network = new MatchClient(import.meta.env.VITE_WS_URL ?? import.meta.env.VITE_SERVER_URL ?? 'wss://escape-room-4.onrender.com', (room, error) => {
+  latestRoom = room;
+  const status = lobby.querySelector('#roomStatus');
+  if (!status) return;
+  if (error) status.textContent = error;
+  else if (room) status.textContent = `Room ${room.code} • ${room.players.length}/5 • ${room.phase}`;
+  else status.textContent = 'Connected. Create a room or join with a code.';
+});
 
 const lobby = document.createElement('div');
 lobby.style.cssText = 'position:fixed;inset:0;display:grid;place-items:center;background:rgba(3,5,10,.82);z-index:5;color:#e5e7eb;font:14px monospace;';
