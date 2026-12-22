@@ -597,6 +597,36 @@ export function getStairElevation(s: StairRamp, x: number, z: number, pad = 0.08
   return s.yStart + t * (s.yEnd - s.yStart);
 }
 
+/**
+ * Computes a gentle camera pitch offset (radians) aligned with the current
+ * staircase gradient along the viewer's forward direction.
+ * Positive when ascending, negative when descending, 0 off-stairs or sideways.
+ */
+export function getStairSlopePitch(
+  x: number,
+  y: number,
+  z: number,
+  forwardX: number,
+  forwardZ: number
+): number {
+  const fLen = Math.hypot(forwardX, forwardZ);
+  if (fLen < 1e-4) return 0;
+  const nfZ = forwardZ / fLen;
+  for (const stair of STAIRS) {
+    const sy = getStairElevation(stair, x, z, 0.14);
+    if (sy === null || Math.abs(y - sy) > 0.65) continue;
+    const dz = stair.zEnd - stair.zStart;
+    if (Math.abs(dz) < 0.01) continue;
+    const dy = stair.yEnd - stair.yStart;
+    const ascendDirZ = Math.sign(dz) * Math.sign(dy || 1);
+    const alignment = nfZ * ascendDirZ;
+    const slopeAngle = Math.atan(Math.abs(dy / dz));
+    const rawPitch = alignment * slopeAngle * 0.45;
+    return Math.max(-0.24, Math.min(0.24, rawPitch));
+  }
+  return 0;
+}
+
 export function getSupportHeight(x: number, z: number, currentY: number, radius = 0.35): number {
   let bestY = 0;
   for (const slab of FLOOR_SLABS) {

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { buildArena } from './arena';
 import { createGhostRig, createMedicAngelRig, createNunGhostRig, createPlushGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, type CharacterRig } from './characters';
+import { createGhostRig, createMedicAngelRig, createNunGhostRig, createPlushGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, yawToModelRotationY, type CharacterRig } from './characters';
 import { MatchClient } from './net';
 import type { GhostId, RoomSnapshot, SurvivorClass, WorldEvent } from '../../shared/protocol';
 
@@ -37,6 +38,7 @@ import {
   findNearestDoor,
   findNearestHidingSpot,
   getFloorFromY,
+  getStairSlopePitch,
   isPointBlockedBySolid,
   raycastSolid,
   stepCharacterPhysics,
@@ -360,9 +362,13 @@ let latestRoom: RoomSnapshot | null = null;
 // ---- Pointer Lock & Camera ----
 let yaw = 0;
 let pitch = 0;
+let smoothedStairPitch = 0;
+let thirdPersonChase = false;
 const sensitivity = 0.0024;
 let hiddenYawOffset = 0;
 let spectatorIndex = 0;
+let soloGhostYaw = GHOST_SPAWN.yaw;
+let soloSurvivorYaw = SURVIVOR_SPAWNS[0].yaw;
 
 renderer.domElement.addEventListener('click', () => {
   horrorAudio.unlock();
@@ -397,6 +403,7 @@ window.addEventListener('keydown', (e) => {
       if (inOnlineMatch() && me?.status === 'DEAD') spectatorIndex++;
     }
     if (e.code === 'KeyF') queuedInteract = true;
+    if (e.code === 'KeyV' && !getCurrentHiddenSpot()) thirdPersonChase = !thirdPersonChase;
     if (e.code === 'KeyE' && getActiveRole() === 'survivor') queuedAbility = 0;
     if (getActiveRole() === 'ghost') {
       if (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') queuedAbility = 0; // Teleport
@@ -911,6 +918,7 @@ function animate(now: number): void {
   const occupiedSpots = new Set<string>();
   let flashlightEnabled = true;
   let viewerX = 0, viewerY = 0, viewerZ = 0, viewerMoving = false;
+  let chaseTarget: { x: number; y: number; z: number; yaw: number } | null = null;
   let isFrozen = false, isHypnotized = false, isInvisible = false, isWallPhasing = false;
   let viewerHasKey = false;
   let distToGhost = 999;
@@ -1008,6 +1016,8 @@ function animate(now: number): void {
       }
       entry.rig.group.position.lerp(new THREE.Vector3(p.x, p.y, p.z), 0.35);
       entry.rig.group.rotation.y = THREE.MathUtils.lerp(entry.rig.group.rotation.y, p.yaw, 0.35);
+      entry.rig.group.rotation.y = lerpAngle(entry.rig.group.rotation.y, yawToModelRotationY(p.yaw), 0.35);
+      entry.rig.group.scale.set(1, 1, 1);
       // Hide HIDDEN, DEAD, ESCAPED, and Veil-INVISIBLE survivors from Ghost!
       const isHiddenByVeil = p.role === 'survivor' && p.invisibleUntil > serverTime && me?.role === 'ghost';
       entry.rig.group.visible =
@@ -1088,15 +1098,29 @@ function animate(now: number): void {
 
     if (me.status === 'DEAD') {
       // Spectator camera follows alive teammates!
+      // Spectator backside chase camera follows alive teammates!
       const alive = latestRoom!.players.filter((p) => p.role === 'survivor' && (p.status === 'ALIVE' || p.status === 'HIDDEN'));
       const target = alive.length ? alive[spectatorIndex % alive.length] : null;
       if (target) {
         viewerX = target.x; viewerY = target.y; viewerZ = target.z;
+        chaseTarget = { x: target.x, y: target.y, z: target.z, yaw: target.yaw };
       }
     } else {
       const smoothPos = me.role === 'survivor' ? survivor.position : ghost.position;
       smoothPos.lerp(new THREE.Vector3(me.x, me.y, me.z), 0.42);
       viewerX = smoothPos.x; viewerY = smoothPos.y; viewerZ = smoothPos.z;
+      if (thirdPersonChase && me.status === 'ALIVE') {
+        chaseTarget = { x: viewerX, y: viewerY, z: viewerZ, yaw };
+        const localObj = me.role === 'survivor' ? survivor : ghost;
+        const localRig = me.role === 'survivor' ? survivorRig : ghostRig;
+        localObj.visible = true;
+        localObj.rotation.y = yawToModelRotationY(yaw);
+        localObj.scale.set(1, 1, 1);
+        localRig.updateAnimation(moveLen > 0.05 ? (me.role === 'ghost' ? GHOST_BASE_SPEED : SURVIVOR_BASE_SPEED) : 0, timeSec, {
+          healActive: me.survivorClass === 'medic' && Boolean(latestRoom && latestRoom.healPulseUntil > serverTime),
+          invisibleActive: me.survivorClass === 'veil' && me.invisibleUntil > serverTime,
+        });
+      }
     }
 
     viewerMoving = me.status === 'ALIVE' && !isFrozen && moveLen > 0.05;
@@ -1316,6 +1340,14 @@ function animate(now: number): void {
       stepCharacterPhysics(sState, smx, 0, smz, sSpd, SURVIVOR_RADIUS, dt, false, localOpenDoors);
     }
     survivor.position.set(sState.x, sState.y, sState.z);
+    if (activeRole === 'survivor') {
+      soloSurvivorYaw = yaw;
+    } else if (soloHypnoUntil > soloClock) {
+      const dx = gState.x - sState.x, dz = gState.z - sState.z;
+      if (Math.hypot(dx, dz) > 0.05) soloSurvivorYaw = Math.atan2(-dx, -dz);
+    }
+    survivor.rotation.y = yawToModelRotationY(soloSurvivorYaw);
+    survivor.scale.set(1, 1, 1);
     if (localHiddenSpotId) occupiedSpots.add(localHiddenSpotId);
 
     isWallPhasing = activeRole === 'ghost' && soloWallPhaseUntil > soloClock;
@@ -1333,6 +1365,9 @@ function animate(now: number): void {
     );
     ghost.position.set(gState.x, gState.y, gState.z);
     if (activeRole === 'ghost' && moveLen > 0.05) ghost.rotation.y = Math.atan2(moveX, moveZ);
+    if (activeRole === 'ghost') soloGhostYaw = yaw;
+    ghost.rotation.y = yawToModelRotationY(soloGhostYaw);
+    ghost.scale.set(1, 1, 1);
     const soloFlashHit =
       activeRole === 'survivor' &&
       !localHiddenSpotId &&
@@ -1362,6 +1397,8 @@ function animate(now: number): void {
 
     survivor.visible = activeRole !== 'survivor' && !localHiddenSpotId;
     ghost.visible = activeRole === 'survivor';
+    survivor.visible = !localHiddenSpotId && (activeRole !== 'survivor' || thirdPersonChase);
+    ghost.visible = activeRole === 'survivor' || thirdPersonChase;
     ghostWorldPos = ghost.position;
     ghostAntiGravNow = antiGravTimer > 0;
     viewerHasKey = soloHasKey;
@@ -1369,6 +1406,9 @@ function animate(now: number): void {
     viewerX = activeRole === 'survivor' ? sState.x : gState.x;
     viewerY = activeRole === 'survivor' ? sState.y : gState.y;
     viewerZ = activeRole === 'survivor' ? sState.z : gState.z;
+    if (thirdPersonChase && !localHiddenSpotId) {
+      chaseTarget = { x: viewerX, y: viewerY, z: viewerZ, yaw };
+    }
     viewerMoving = moveLen > 0.05;
     flashlightEnabled = activeRole === 'survivor' && !localHiddenSpotId;
     distToGhost = survivor.position.distanceTo(ghost.position);
@@ -1407,6 +1447,8 @@ function animate(now: number): void {
 
   // Ghost weapon viewmodel + reticle
   const showGhostWeapon = role === 'ghost' && (!online || me?.status !== 'DEAD');
+  // Ghost weapon viewmodel + reticle (only in first-person)
+  const showGhostWeapon = role === 'ghost' && !chaseTarget && (!online || me?.status !== 'DEAD');
   weaponGroup.visible = showGhostWeapon;
   reticle.style.display = showGhostWeapon && document.pointerLockElement === renderer.domElement ? 'block' : 'none';
   if (showGhostWeapon) {
@@ -1417,9 +1459,22 @@ function animate(now: number): void {
   }
 
   // Camera & Hiding Slats
+  // Camera & Hiding Slats (single forward/yaw convention + stair slope pitch + backside chase view)
   const activeSpot = getCurrentHiddenSpot();
   updateHideOverlay(activeSpot);
   const cosPitch = Math.cos(pitch);
+  const floatingNow = role === 'ghost' && ghostAntiGravNow;
+  const targetStairPitch =
+    !activeSpot && !floatingNow
+      ? getStairSlopePitch(viewerX, viewerY, viewerZ, forwardX, forwardZ)
+      : 0;
+  smoothedStairPitch = THREE.MathUtils.lerp(smoothedStairPitch, targetStairPitch, Math.min(1, dt * 7.5));
+  const effectivePitch = THREE.MathUtils.clamp(pitch + smoothedStairPitch, -1.25, 1.25);
+  const cosPitch = Math.cos(effectivePitch);
+  const lookX = -Math.sin(yaw) * cosPitch;
+  const lookY = Math.sin(effectivePitch);
+  const lookZ = -Math.cos(yaw) * cosPitch;
+
   if (activeSpot) {
     const viewYaw = activeSpot.yaw + hiddenYawOffset;
     const fx = -Math.sin(viewYaw), fz = -Math.cos(viewYaw);
@@ -1434,10 +1489,56 @@ function animate(now: number): void {
     const eyeH = role === 'survivor' ? SURVIVOR_EYE_HEIGHT : GHOST_EYE_HEIGHT;
     const floatingNow = role === 'ghost' && ghostAntiGravNow;
     const bob = viewerMoving ? Math.sin(now * 0.013) * 0.055 : 0;
+    const bob = floatingNow
+      ? Math.sin(timeSec * 3.2) * 0.055
+      : viewerMoving
+        ? Math.sin(now * 0.013) * 0.055
+        : 0;
     const targetFov = floatingNow ? 82 : 74;
     if (currentFov !== targetFov) { currentFov = targetFov; camera.fov = targetFov; camera.updateProjectionMatrix(); }
     camera.position.set(viewerX, viewerY + eyeH + bob, viewerZ);
     camera.lookAt(camera.position.x - Math.sin(yaw) * cosPitch * 10, camera.position.y + Math.sin(pitch) * 10, camera.position.z - Math.cos(yaw) * cosPitch * 10);
+
+    if (chaseTarget) {
+      // Backside over-shoulder / spectator / Anti-Gravity chase camera clamped against walls & ceilings
+      const tFx = -Math.sin(chaseTarget.yaw);
+      const tFz = -Math.cos(chaseTarget.yaw);
+      const anchorX = chaseTarget.x;
+      const anchorY = chaseTarget.y + 1.48 + (floatingNow ? bob * 0.5 : 0);
+      const anchorZ = chaseTarget.z;
+      const followDist = 3.2;
+      const followUp = 0.72 + (effectivePitch < 0 ? -effectivePitch * 0.55 : 0);
+      const rawDirX = -tFx * followDist;
+      const rawDirY = followUp;
+      const rawDirZ = -tFz * followDist;
+      const totalDist = Math.hypot(rawDirX, rawDirY, rawDirZ);
+      const hit = raycastSolid(
+        anchorX,
+        anchorY,
+        anchorZ,
+        rawDirX / totalDist,
+        rawDirY / totalDist,
+        rawDirZ / totalDist,
+        totalDist,
+        activeOpenDoors
+      );
+      const dx = hit.x - anchorX;
+      const dy = hit.y - anchorY;
+      const dz = hit.z - anchorZ;
+      const hitDist = Math.hypot(dx, dy, dz);
+      const safeDist = Math.max(0.55, hitDist - 0.35);
+      const inv = hitDist > 1e-4 ? safeDist / hitDist : 0;
+      camera.position.set(anchorX + dx * inv, anchorY + dy * inv, anchorZ + dz * inv);
+      camera.lookAt(
+        anchorX + tFx * 2.6,
+        anchorY - 0.1 + Math.sin(effectivePitch) * 2.6,
+        anchorZ + tFz * 2.6
+      );
+    } else {
+      // Strict first-person eye camera with local rig hidden so nothing blocks the lens
+      camera.position.set(viewerX, viewerY + eyeH + bob, viewerZ);
+      camera.lookAt(camera.position.x + lookX * 10, camera.position.y + lookY * 10, camera.position.z + lookZ * 10);
+    }
 
     if (role === 'survivor') {
       // Dark oppressive horror lighting for Survivors (rely on flashlight!)
@@ -1452,6 +1553,8 @@ function animate(now: number): void {
 
       flashlight.position.copy(camera.position);
       flashlight.target.position.set(camera.position.x - Math.sin(yaw) * cosPitch * 12, camera.position.y + Math.sin(pitch) * 12, camera.position.z - Math.cos(yaw) * cosPitch * 12);
+      flashlight.position.set(viewerX, viewerY + eyeH + bob, viewerZ);
+      flashlight.target.position.set(viewerX + lookX * 12, viewerY + eyeH + bob + lookY * 12, viewerZ + lookZ * 12);
       flashlight.intensity = flashlightEnabled ? 165 + Math.sin(now * 0.031) * 12 : 0;
       playerGlow.color.setHex(0x9ec4be);
       playerGlow.position.set(viewerX, viewerY + 1.45, viewerZ);

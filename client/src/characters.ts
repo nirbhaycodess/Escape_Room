@@ -1,6 +1,24 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
+/**
+ * Single source of truth for character rig facing alignment.
+ * All rigs in this module are authored facing local +Z, while player/camera
+ * yaw=0 looks along world -Z with forward = (-sin(yaw), 0, -cos(yaw)).
+ * Adding MODEL_FORWARD_OFFSET (Math.PI) makes local +Z match forward exactly.
+ */
+export const MODEL_FORWARD_OFFSET = Math.PI;
+
+export function yawToModelRotationY(yaw: number): number {
+  return yaw + MODEL_FORWARD_OFFSET;
+}
+
+export function lerpAngle(current: number, target: number, t: number): number {
+  let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * t;
+}
+
 export interface AnimationOptions {
   targetPos?: THREE.Vector3 | null;
   flashlightHit?: boolean;
@@ -805,7 +823,9 @@ export function createGhostRig(): CharacterRig {
       bodyPivot.scale.set(1 + breath * 0.6, 1 + breath, 1 + breath * 0.6);
 
       // Uncanny neck twitch
+      // Uncanny neck twitch (respects player.yaw — no world lookAt override)
       const twitch = Math.sin(timeSec * 19.0) > 0.96 ? (Math.sin(timeSec * 83.0) * 0.22) : 0;
+      headPivot.rotation.y = Math.sin(timeSec * 0.7) * 0.06;
       headPivot.rotation.z = Math.sin(timeSec * 1.4) * 0.1 + twitch;
       halo.rotation.z = timeSec * 1.3;
 
@@ -1062,7 +1082,9 @@ export function createNunGhostRig(): CharacterRig {
       bodyPivot.scale.set(1 + breath * 0.5, 1 + breath, 1 + breath * 0.5);
 
       // Erratic uncanny neck twitch
+      // Uncanny neck twitch (respects player.yaw — no world lookAt override)
       const burst = Math.sin(timeSec * 13.7) > 0.965 ? Math.sin(timeSec * 97.0) * 0.24 : 0;
+      headPivot.rotation.y = Math.sin(timeSec * 0.65) * 0.05;
       headPivot.rotation.z = Math.sin(timeSec * 1.4) * 0.11 + burst;
       headPivot.rotation.x = Math.sin(timeSec * 0.9) * 0.05;
       crossPivot.rotation.z = Math.sin(timeSec * 2.2) * 0.09 + burst * 0.4;
@@ -1297,7 +1319,9 @@ export function createPlushGhostRig(): CharacterRig {
       bodyPivot.position.y = 0.1 + Math.sin(timeSec * 3.0) * 0.08;
       bodyPivot.scale.set(1 + breath * 0.5, 1 + breath, 1 + breath * 0.5);
 
+      // Subtle eerie head sway (respects player.yaw — no world lookAt override)
       const twitch = Math.sin(timeSec * 16.3) > 0.97 ? Math.sin(timeSec * 91.0) * 0.26 : 0;
+      headPivot.rotation.y = Math.sin(timeSec * 0.8) * 0.06;
       headPivot.rotation.z = Math.sin(timeSec * 1.9) * 0.14 + twitch;
 
       const targetPos =
