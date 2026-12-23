@@ -14,6 +14,7 @@ export interface PlayerInput {
   abilitySlot: 0 | 1 | null;
   /** Client-side selection only; the server always re-validates the target. */
   abilityTargetId: string | null;
+  castReplica: boolean;
   fire: boolean;
   interact: boolean;
 }
@@ -48,6 +49,20 @@ export interface DeathRemains {
   floorY: number;
   diedAt: number;
   bloodRadius: number;
+}
+
+export interface DecoyReplica {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  survivorClass: SurvivorClass;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  floorIndex: 0 | 1 | 2 | 3 | 4;
+  spawnedAt: number;
+  expiresAt: number;
 }
 
 export interface PlayerSnapshot {
@@ -87,9 +102,11 @@ export interface PlayerSnapshot {
   wallPhaseUntil: number;
   teleportPendingUntil: number;
   radarPulseUntil: number;
+  replicaCooldown: number;
+  replicaExpiresAt: number;
 }
 
-export type GhostAbilityAction = 'teleport' | 'hypnotize' | 'knife' | 'unknown';
+export type GhostAbilityAction = 'teleport' | 'hypnotize' | 'knife' | 'replica' | 'unknown';
 
 export interface AbilityFeedback {
   actorId: string;
@@ -136,6 +153,7 @@ export type WorldEvent =
   | { kind: 'teleport_warn'; id: string; x: number; y: number; z: number; until: number }
   | { kind: 'lure_sound'; id: string; x: number; y: number; z: number; sound: 'footsteps' | 'door' | 'whisper'; until: number }
   | { kind: 'hit_spark'; id: string; x: number; y: number; z: number; until: number }
+  | { kind: 'replica_shatter'; id: string; x: number; y: number; z: number; until: number }
   | { kind: 'blood_burst'; id: string; x: number; y: number; z: number; lethal: boolean; until: number };
 
 export interface RoomSnapshot {
@@ -145,6 +163,7 @@ export interface RoomSnapshot {
   serverTime: number;
   hostId: string;
   players: PlayerSnapshot[];
+  replicas: DecoyReplica[];
   remains: DeathRemains[];
   winner: 'SURVIVORS' | 'GHOST' | null;
   openedSpotId: string | null;

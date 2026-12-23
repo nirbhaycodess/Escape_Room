@@ -5,6 +5,7 @@ import type {
   AbilityEligibility,
   AbilityFeedback,
   ClientMessage,
+  DecoyReplica,
   DeathRemains,
   EscapeDoorSnapshot,
   GhostId,
@@ -65,6 +66,8 @@ const SURVIVOR_CLASSES: SurvivorClass[] = ['tracker', 'medic', 'veil', 'warden']
 const GHOST_USE_WINDOW_MS = 60_000;
 const TELEPORT_TELEGRAPH_SEC = 0.6;
 const HYPNOTIZE_DURATION_SEC = 10.0;
+const REPLICA_DURATION_MS = 120_000;
+const REPLICA_COOLDOWN_SEC = 35.0;
 
 const DEFAULT_ELIGIBILITY: AbilityEligibility = {
   eligible: false,
@@ -88,10 +91,13 @@ type Player = PlayerSnapshot & {
   pendingAbility: 0 | 1 | null;
   pendingFire: boolean;
   pendingInteract: boolean;
+  pendingReplica: boolean;
   // Authoritative rolling windows. Entries are epoch milliseconds.
   teleportUses: number[];
   hypnotizeUses: number[];
   teleportTarget: { x: number; y: number; z: number } | null;
+  replicaCooldown: number;
+  replicaExpiresAt: number;
 };
 
 type Room = {
@@ -116,6 +122,7 @@ type Room = {
   noticeUntil: number;
   abilityFeedback: AbilityFeedback | null;
   recentGhostIds: string[];
+  replicas: DecoyReplica[];
   players: Map<string, Player>;
   deleteTimer?: ReturnType<typeof setTimeout>;
 };
@@ -139,6 +146,7 @@ const blankInput = (): PlayerInput => ({
   sprint: false,
   abilitySlot: null,
   abilityTargetId: null,
+  castReplica: false,
   fire: false,
   interact: false,
 });
@@ -304,11 +312,14 @@ function createPlayer(id: string, ws: WebSocket, name: string, index: number): P
     wallPhaseUntil: 0,
     teleportPendingUntil: 0,
     radarPulseUntil: 0,
+    replicaCooldown: 0,
+    replicaExpiresAt: 0,
     hit: 0,
     antiGrav: 0,
     pendingAbility: null,
     pendingFire: false,
     pendingInteract: false,
+    pendingReplica: false,
     teleportUses: [],
     hypnotizeUses: [],
     teleportTarget: null,
@@ -325,6 +336,7 @@ function snapshot(r: Room): RoomSnapshot {
     serverTime: Number(r.timeSec.toFixed(2)),
     hostId: r.hostId,
     winner: r.winner,
+    replicas: r.replicas,
     openedSpotId: r.openedSpotId,
     openedSpotTimer: Number(r.openedSpotTimer.toFixed(2)),
     openDoors: [...r.openDoors],
@@ -348,6 +360,7 @@ function snapshot(r: Room): RoomSnapshot {
         pendingAbility,
         pendingFire,
         pendingInteract,
+        pendingReplica,
         teleportUses,
         hypnotizeUses,
         teleportTarget,
@@ -376,6 +389,7 @@ function resetMatchEntities(r: Room, clearRoles = false) {
   r.keys = freshKeys();
   r.escapeDoors = freshEscapeDoors();
   r.projectiles = [];
+  r.replicas = [];
   r.remains = [];
   r.events = [];
   r.healPulseUntil = 0;
@@ -427,9 +441,12 @@ function resetMatchEntities(r: Room, clearRoles = false) {
       wallPhaseUntil: 0,
       teleportPendingUntil: 0,
       radarPulseUntil: 0,
+      replicaCooldown: 0,
+      replicaExpiresAt: 0,
       pendingAbility: null,
       pendingFire: false,
       pendingInteract: false,
+      pendingReplica: false,
       teleportUses: [],
       hypnotizeUses: [],
       teleportTarget: null,
@@ -610,6 +627,40 @@ function lookVector(yaw: number, pitch: number): { x: number; y: number; z: numb
   };
 }
 
+function handleReplicaCast(r: Room, p: Player): void {
+  if (p.role !== 'survivor' || p.hp <= 0 || (p.status !== 'ALIVE' && p.status !== 'HIDDEN')) {
+    setAbilityFeedback(r, p.id, 'replica', false, 'INVALID_STATE', 'Decoy Replica requires a living Survivor.');
+    return;
+  }
+  if (p.replicaCooldown > 0) {
+    setAbilityFeedback(r, p.id, 'replica', false, 'COOLDOWN', `Decoy Replica recharges in ${Math.ceil(p.replicaCooldown)}s.`);
+    return;
+  }
+
+  const nowMs = Math.round(r.timeSec * 1000);
+  const groundedY = getSupportHeight(p.x, p.z, p.y, SURVIVOR_RADIUS);
+  const floorIndex = Math.max(0, Math.min(4, Math.round(groundedY / 4))) as DecoyReplica['floorIndex'];
+  const replica: DecoyReplica = {
+    id: `replica_${p.id}_${nowMs}`,
+    ownerId: p.id,
+    ownerName: p.name,
+    survivorClass: p.survivorClass ?? 'tracker',
+    x: p.x,
+    y: groundedY,
+    z: p.z,
+    yaw: p.yaw,
+    floorIndex,
+    spawnedAt: nowMs,
+    expiresAt: nowMs + REPLICA_DURATION_MS,
+  };
+  // One active decoy per Survivor: a valid recast replaces the old entity.
+  r.replicas = r.replicas.filter((existing) => existing.ownerId !== p.id);
+  r.replicas.push(replica);
+  p.replicaCooldown = REPLICA_COOLDOWN_SEC;
+  p.replicaExpiresAt = replica.expiresAt;
+  setAbilityFeedback(r, p.id, 'replica', true, 'REPLICA_SPAWNED', 'Decoy Replica spawned for 2 minutes.');
+}
+
 function handleSurvivorAbility(r: Room, p: Player, gs: Player[], ss: Player[]): void {
   const { eligibility } = evaluateSurvivorAbilityEligibility(r, p, gs);
   p.abilityEligibility = eligibility;
@@ -780,6 +831,27 @@ function handleGhostFire(r: Room, g: Player, ss: Player[]): void {
   const fwdX = -Math.sin(g.yaw);
   const fwdZ = -Math.cos(g.yaw);
 
+  let bestReplica: DecoyReplica | null = null;
+  let bestReplicaDist = Infinity;
+  for (const replica of r.replicas) {
+    const dx = replica.x - g.x;
+    const dy = replica.y - g.y;
+    const dz = replica.z - g.z;
+    if (Math.abs(dy) > 1.8) continue;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist > KNIFE_REACH) continue;
+    const hDist = Math.hypot(dx, dz);
+    if (hDist > 0.95) {
+      const dot = (dx * fwdX + dz * fwdZ) / hDist;
+      if (dot < KNIFE_MIN_DOT) continue;
+    }
+    if (!hasLineOfSight(g.x, g.y + GHOST_EYE_HEIGHT, g.z, replica.x, replica.y + 1.1, replica.z, r.openDoors)) continue;
+    if (dist < bestReplicaDist) {
+      bestReplicaDist = dist;
+      bestReplica = replica;
+    }
+  }
+
   let bestTarget: Player | null = null;
   let bestDist = Infinity;
   for (const s of ss) {
@@ -803,6 +875,22 @@ function handleGhostFire(r: Room, g: Player, ss: Player[]): void {
       bestDist = dist;
       bestTarget = s;
     }
+  }
+
+  if (bestReplica && bestReplicaDist <= bestDist) {
+    r.replicas = r.replicas.filter((replica) => replica.id !== bestReplica!.id);
+    const replicaOwner = r.players.get(bestReplica.ownerId);
+    if (replicaOwner) replicaOwner.replicaExpiresAt = 0;
+    r.events.push({
+      kind: 'replica_shatter',
+      id: bestReplica.id,
+      x: bestReplica.x,
+      y: bestReplica.y + 1.1,
+      z: bestReplica.z,
+      until: r.timeSec + 0.7,
+    });
+    setAbilityFeedback(r, g.id, 'replica', true, 'REPLICA_HIT', 'The Knife / Scythe Strike shattered a Decoy Replica.');
+    return;
   }
 
   if (bestTarget) {
@@ -947,6 +1035,16 @@ function step(r: Room) {
 
   r.timeSec += dt;
   r.events = r.events.filter((e) => e.until > r.timeSec);
+  const nowMs = Math.round(r.timeSec * 1000);
+  const expiredReplicaIds = new Set(r.replicas.filter((replica) => replica.expiresAt <= nowMs).map((replica) => replica.id));
+  r.replicas = r.replicas.filter((replica) => replica.expiresAt > nowMs);
+  if (expiredReplicaIds.size > 0) {
+    for (const p of r.players.values()) {
+      if (p.replicaExpiresAt > 0 && expiredReplicaIds.has(`replica_${p.id}_${p.replicaExpiresAt - REPLICA_DURATION_MS}`)) {
+        p.replicaExpiresAt = 0;
+      }
+    }
+  }
 
   if (r.openedSpotTimer > 0) {
     r.openedSpotTimer = Math.max(0, r.openedSpotTimer - dt);
@@ -961,6 +1059,7 @@ function step(r: Room) {
   for (const p of ps) {
     for (let k = 0; k < 5; k++) p.cooldowns[k] = Math.max(0, p.cooldowns[k] - dt);
     p.weaponCooldown = Math.max(0, p.weaponCooldown - dt);
+    p.replicaCooldown = Math.max(0, p.replicaCooldown - dt);
     p.hit = Math.max(0, p.hit - dt);
     if (p.antiGrav > 0) p.antiGrav = Math.max(0, p.antiGrav - dt);
     p.antiGravActive = p.role === 'ghost' && p.antiGrav > 0;
@@ -1002,6 +1101,11 @@ function step(r: Room) {
     if (p.pendingInteract) {
       p.pendingInteract = false;
       handleInteract(r, p, ss);
+    }
+
+    if (p.pendingReplica) {
+      p.pendingReplica = false;
+      handleReplicaCast(r, p);
     }
 
     if (p.status === 'HIDDEN') {
@@ -1205,6 +1309,7 @@ wss.on('connection', (ws) => {
         noticeUntil: 0,
         abilityFeedback: null,
         recentGhostIds: [],
+        replicas: [],
         players: new Map(),
       };
       room.players.set(id, createPlayer(id, ws, cleanName, 0));
@@ -1310,6 +1415,7 @@ wss.on('connection', (ws) => {
         sprint: Boolean(inp.sprint),
         abilitySlot: null,
         abilityTargetId: typeof inp.abilityTargetId === 'string' ? inp.abilityTargetId.slice(0, 64) : null,
+        castReplica: Boolean(inp.castReplica),
         fire: false,
         interact: false,
       };
@@ -1321,6 +1427,7 @@ wss.on('connection', (ws) => {
           setAbilityFeedback(room, me.id, 'unknown', false, 'INVALID_ABILITY', 'Ghost kit only accepts LMB, Key 1, and Key 2.');
         }
       }
+      if (inp.castReplica) me.pendingReplica = true;
       if (inp.fire) me.pendingFire = true;
       if (inp.interact) me.pendingInteract = true;
     }
@@ -1328,6 +1435,7 @@ wss.on('connection', (ws) => {
 
   ws.on('close', () => {
     if (!room) return;
+    room.replicas = room.replicas.filter((replica) => replica.ownerId !== id);
     for (const [pid, existing] of room.players) {
       if (pid === id || existing.ws === ws) room.players.delete(pid);
     }

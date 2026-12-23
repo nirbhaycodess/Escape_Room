@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import './game.css';
 import { buildArena } from './arena';
-import { applyCorpsePose, createMedicAngelRig, createNunGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, yawToModelRotationY, type CharacterRig } from './characters';
+import { applyCorpsePose, applyReplicaVisual, createMedicAngelRig, createNunGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, yawToModelRotationY, type CharacterRig } from './characters';
 import { MatchClient } from './net';
-import type { DeathRemains, GhostId, RoomSnapshot, SurvivorClass, WorldEvent } from '../../shared/protocol';
+import type { DecoyReplica, DeathRemains, GhostId, RoomSnapshot, SurvivorClass, WorldEvent } from '../../shared/protocol';
 
 const GHOST_ID: GhostId = 'nun_phantom';
 const GHOST_LABEL = 'The Pale Nun';
@@ -571,6 +571,8 @@ camera.add(flashlight.target);
 
 type PlayerRigEntry = { rig: CharacterRig; role: 'survivor' | 'ghost'; key: string; nameplate: THREE.Sprite };
 const playerRigs = new Map<string, PlayerRigEntry>();
+type ReplicaRigEntry = { rig: CharacterRig; fadeUntil: number };
+const replicaRigs = new Map<string, ReplicaRigEntry>();
 let latestRoom: RoomSnapshot | null = null;
 const localSmoothPos = new THREE.Vector3(SURVIVOR_SPAWNS[0].x, SURVIVOR_SPAWNS[0].y, SURVIVOR_SPAWNS[0].z);
 let localSmoothInitialized = false;
@@ -583,8 +585,80 @@ function clearPlayerRigs(): void {
     updateHealedAuraFor(id, false, 0, 0, 0, 0);
   }
   playerRigs.clear();
+  clearReplicaRigs();
   clearRemainsAndBlood();
   localSmoothInitialized = false;
+}
+
+function setReplicaOpacity(rig: CharacterRig, opacity: number): void {
+  rig.group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const material of materials) {
+      material.transparent = true;
+      material.opacity = Math.max(0, Math.min(0.7, opacity));
+      material.depthWrite = false;
+    }
+  });
+}
+
+function disposeReplicaEntry(entry: ReplicaRigEntry): void {
+  scene.remove(entry.rig.group);
+  entry.rig.group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.geometry.dispose();
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const material of materials) material.dispose();
+  });
+  entry.rig.dispose?.();
+}
+
+function clearReplicaRigs(): void {
+  for (const entry of replicaRigs.values()) disposeReplicaEntry(entry);
+  replicaRigs.clear();
+}
+
+function syncReplicaRigs(replicas: DecoyReplica[], phase: RoomSnapshot['phase'], serverTime: number, timeSec: number): void {
+  if (phase !== 'IN_MATCH') {
+    clearReplicaRigs();
+    return;
+  }
+
+  const seen = new Set<string>();
+  for (const replica of replicas) {
+    seen.add(replica.id);
+    let entry = replicaRigs.get(replica.id);
+    if (!entry) {
+      const rig = createRigForSurvivorClass(replica.survivorClass);
+      applyReplicaVisual(rig);
+      scene.add(rig.group);
+      entry = { rig, fadeUntil: 0 };
+      replicaRigs.set(replica.id, entry);
+    }
+    entry.fadeUntil = 0;
+    entry.rig.group.visible = true;
+    entry.rig.group.position.set(replica.x, replica.y, replica.z);
+    entry.rig.group.rotation.y = yawToModelRotationY(replica.yaw);
+    entry.rig.group.scale.setScalar(1 + Math.sin(timeSec * 2.4 + replica.id.length) * 0.012);
+    entry.rig.updateAnimation(0, timeSec, { targetPos: null });
+    const secondsLeft = Math.max(0, replica.expiresAt / 1000 - serverTime);
+    const pulse = 0.84 + Math.sin(timeSec * 7.5 + replica.x) * 0.09;
+    setReplicaOpacity(entry.rig, 0.62 * pulse * (secondsLeft < 1 ? secondsLeft : 1));
+  }
+
+  for (const [id, entry] of replicaRigs) {
+    if (seen.has(id)) continue;
+    if (entry.fadeUntil <= 0) entry.fadeUntil = timeSec + 0.7;
+    const remaining = Math.max(0, entry.fadeUntil - timeSec);
+    setReplicaOpacity(entry.rig, 0.62 * (remaining / 0.7));
+    entry.rig.group.scale.setScalar(1 + (1 - remaining / 0.7) * 0.18);
+    if (remaining <= 0) {
+      disposeReplicaEntry(entry);
+      replicaRigs.delete(id);
+    }
+  }
 }
 
 // ---- Persistent Horror Corpses, Expanding Blood Pools & Blood-Spatter Bursts ----
@@ -639,6 +713,28 @@ function spawnBloodBurst(x: number, y: number, z: number, lethal: boolean): void
   const points = new THREE.Points(geo, mat);
   scene.add(points);
   bloodBursts.push({ points, geo, mat, vels, age: 0, maxAge: lethal ? 0.78 : 0.52 });
+}
+
+function spawnReplicaShatter(x: number, y: number, z: number): void {
+  const count = 24;
+  const pos = new Float32Array(count * 3);
+  const vels = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const speed = 1.1 + Math.random() * 1.4;
+    pos[i * 3] = x;
+    pos[i * 3 + 1] = y;
+    pos[i * 3 + 2] = z;
+    vels[i * 3] = Math.cos(a) * speed;
+    vels[i * 3 + 1] = 0.45 + Math.random() * 1.4;
+    vels[i * 3 + 2] = Math.sin(a) * speed;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({ color: 0x8ffcff, size: 0.085, transparent: true, opacity: 0.9, depthWrite: false });
+  const points = new THREE.Points(geo, mat);
+  scene.add(points);
+  bloodBursts.push({ points, geo, mat, vels, age: 0, maxAge: 0.7 });
 }
 
 function updateBloodBursts(dt: number): void {
@@ -776,6 +872,7 @@ window.addEventListener('mousemove', (e) => {
 // ---- Input ----
 const keys = new Set<string>();
 let queuedAbility: 0 | 1 | null = null;
+let queuedReplica = false;
 let queuedInteract = false;
 let queuedFire = false;
 
@@ -822,6 +919,7 @@ window.addEventListener('keydown', (e) => {
       localFlashlightToggle = !localFlashlightToggle;
     }
     if (e.code === 'KeyE' && getActiveRole() === 'survivor') queuedAbility = 0;
+    if ((e.code === 'Digit3' || e.code === 'Numpad3' || e.code === 'KeyR') && getActiveRole() === 'survivor') queuedReplica = true;
     if (getActiveRole() === 'ghost') {
       if (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') queuedAbility = 0; // Survivor Teleport
       if (e.code === 'Digit2' || e.code === 'Numpad2' || e.key === '2') queuedAbility = 1; // Hypnotize Survivor
@@ -1182,6 +1280,7 @@ const triggerTouchAction = (action: string, isDown: boolean) => {
   else if (action === 'light') localFlashlightToggle = !localFlashlightToggle;
   else if (action === 'sprint') touchSprintToggle = !touchSprintToggle;
   else if (action === 'surv_ab') queuedAbility = 0;
+  else if (action === 'replica') queuedReplica = true;
   else if (action === 'knife') {
     queuedFire = true;
     weaponSwingTimer = 0.28;
@@ -1764,11 +1863,15 @@ function animate(now: number): void {
       } else if (ev.kind === 'blood_burst' && !seenBloodIds.has(ev.id)) {
         seenBloodIds.add(ev.id);
         spawnBloodBurst(ev.x, ev.y, ev.z, ev.lethal);
+      } else if (ev.kind === 'replica_shatter' && !seenBloodIds.has(`replica_${ev.id}`)) {
+        seenBloodIds.add(`replica_${ev.id}`);
+        spawnReplicaShatter(ev.x, ev.y, ev.z);
       }
     }
 
     // Sync persistent fallen corpses & expanding glossy crimson blood pools
     syncRemains(latestRoom.remains ?? [], serverTime);
+    syncReplicaRigs(latestRoom.replicas ?? [], latestRoom.phase, serverTime, timeSec);
 
     // Single authoritative rig map driven solely by room.players
     const seen = new Set<string>();
@@ -1874,7 +1977,7 @@ function animate(now: number): void {
     }
 
     const isLocalDead = me.status === 'DEAD';
-    const mustSendNow = !isLocalDead && (queuedAbility !== null || queuedInteract || queuedFire);
+    const mustSendNow = !isLocalDead && (queuedAbility !== null || queuedReplica || queuedInteract || queuedFire);
     if (!isLocalDead && (mustSendNow || now - lastNetSend >= 45)) {
       lastNetSend = now;
       network.sendInput({
@@ -1886,14 +1989,17 @@ function animate(now: number): void {
         sprint,
         abilitySlot: queuedAbility,
         abilityTargetId: queuedAbility === 0 || queuedAbility === 1 ? getGhostAbilityTargetId() : null,
+        castReplica: queuedReplica,
         fire: queuedFire,
         interact: queuedInteract,
       });
       queuedAbility = null;
+      queuedReplica = false;
       queuedInteract = false;
       queuedFire = false;
     } else if (isLocalDead) {
       queuedAbility = null;
+      queuedReplica = false;
       queuedInteract = false;
       queuedFire = false;
     }
@@ -2105,6 +2211,10 @@ function animate(now: number): void {
     }
 
     // Handle ALL Solo abilities!
+    if (queuedReplica) {
+      queuedReplica = false;
+      pushSoloNotice('Decoy Replica is available in online 4v1 matches.', 2.4);
+    }
     if (queuedAbility !== null) {
       if (activeRole === 'survivor' && queuedAbility === 0 && soloSurvRadarCd <= 0) {
         soloSurvRadarCd = 25.0;
@@ -2534,6 +2644,20 @@ function animate(now: number): void {
         card(`[E] ${clsName}`, cd0, u0, isActive, '#2dd4bf') +
         `<div style="padding:6px 10px;border-radius:6px;background:rgba(6,12,12,.86);border:1px solid #334155">[F] INTERACT</div>`;
     }
+    const replica = online && me ? latestRoom?.replicas.find((candidate) => candidate.ownerId === me.id) : undefined;
+    const replicaSeconds = replica ? Math.max(0, replica.expiresAt / 1000 - serverTime) : 0;
+    const replicaCd = online && me ? me.replicaCooldown : 0;
+    const replicaState = replicaSeconds > 0
+      ? `<b style="color:#8ffcff">ACTIVE ${Math.ceil(replicaSeconds / 60).toString().padStart(2, '0')}:${Math.ceil(replicaSeconds % 60).toString().padStart(2, '0')}</b>`
+      : replicaCd > 0
+        ? `<b style="color:#f59e0b">RECHARGE ${Math.ceil(replicaCd)}s</b>`
+        : '<b style="color:#8ffcff">READY</b>';
+    nextAbilityHtml +=
+      `<div class="er-ability-card" style="border-color:${replicaSeconds > 0 ? '#8ffcff' : '#334155'}">` +
+        `<b style="color:#8ffcff">3 / R — Decoy Replica</b>` +
+        `<span>${replicaSeconds > 0 ? 'Active for ' + Math.ceil(replicaSeconds) + 's' : '1 active replica • 35s cooldown'} • ${replicaState}</span>` +
+        `<small>Spawn a still hologram copy here for 2 minutes to confuse the Ghost.</small>` +
+      `</div>`;
   } else {
     const sync = online ? network.getGhostAbilitySync() : null;
     const tpCharges = sync?.teleportCharges ?? (online && me ? me.usesLeft[0] : soloGhostUses[0]);
@@ -2588,6 +2712,12 @@ function animate(now: number): void {
                 ? `${u0} left`
                 : 'RDY';
       const abClass = locked ? 'er-tbtn locked' : cd0 > 0 ? 'er-tbtn cooldown' : 'er-tbtn';
+      const replica = online && me ? latestRoom?.replicas.find((candidate) => candidate.ownerId === me.id) : undefined;
+      const replicaSeconds = replica ? Math.max(0, replica.expiresAt / 1000 - serverTime) : 0;
+      const replicaCd = online && me ? me.replicaCooldown : 0;
+      const replicaSub = replicaSeconds > 0
+        ? `ACTIVE ${Math.ceil(replicaSeconds / 60).toString().padStart(2, '0')}:${Math.ceil(replicaSeconds % 60).toString().padStart(2, '0')}`
+        : replicaCd > 0 ? `RECHARGE ${Math.ceil(replicaCd)}s` : 'READY';
       nextTouchHtml =
         `<div class="er-touch-row">` +
           `<button type="button" class="er-tbtn${localFlashlightToggle ? ' active' : ''}" data-action="light">LIGHT<small>${localFlashlightToggle ? 'ON' : 'OFF'}</small></button>` +
@@ -2596,6 +2726,9 @@ function animate(now: number): void {
         `<div class="er-touch-row">` +
           `<button type="button" class="${abClass}" data-action="surv_ab">${clsLbl}<small>${abSub}</small></button>` +
           `<button type="button" class="er-tbtn primary" data-action="interact">USE<small>F</small></button>` +
+        `</div>` +
+        `<div class="er-touch-row">` +
+          `<button type="button" class="er-tbtn er-replica-action${replicaSeconds > 0 || replicaCd > 0 ? ' cooldown' : ''}" data-action="replica"><b>3 / R — Decoy Replica</b><small>${replicaSub}</small><small>Spawn a 2-minute hologram copy here.</small></button>` +
         `</div>`;
     } else {
       const sync = online ? network.getGhostAbilitySync() : null;

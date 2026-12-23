@@ -3,6 +3,7 @@ import type { ClientMessage, PlayerInput, RoomSnapshot, ServerMessage } from '..
 function normalizeGhostIds(room: RoomSnapshot): RoomSnapshot {
   return {
     ...room,
+    replicas: Array.isArray(room.replicas) ? room.replicas : [],
     players: room.players.map((player) => ({
       ...player,
       ghostId: player.role === 'ghost' ? 'nun_phantom' : null,

@@ -684,6 +684,18 @@ body.er-mobile-play .er-ability-bar {
   .er-ghost-action small {
     font-size: 9px;
   }
+
+  .er-replica-action {
+    grid-column: 1 / -1;
+    min-height: 76px;
+    border-color: rgba(143, 252, 255, 0.62);
+    color: #d9ffff;
+  }
+
+  .er-replica-action b {
+    font-size: 11px;
+    line-height: 1.2;
+  }
 }
 
 @media (pointer: coarse) and (max-width: 700px) and (orientation: landscape) {

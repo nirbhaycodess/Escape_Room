@@ -74,6 +74,32 @@ export interface CharacterRig {
   dispose?: () => void;
 }
 
+/** Apply a separate translucent spectral material pass to a newly-created rig. */
+export function applyReplicaVisual(rig: CharacterRig): void {
+  const spectralTint = new THREE.Color(0x73e6df);
+  rig.group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const sourceMaterials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    mesh.material = sourceMaterials.map((source) => {
+      const material = source.clone() as THREE.Material & {
+        color?: THREE.Color;
+        emissive?: THREE.Color;
+        emissiveIntensity?: number;
+      };
+      material.transparent = true;
+      material.opacity = Math.min(material.opacity, 0.62);
+      material.depthWrite = false;
+      if (material.color instanceof THREE.Color) material.color.lerp(spectralTint, 0.42);
+      if (material.emissive instanceof THREE.Color) {
+        material.emissive.lerp(spectralTint, 0.28);
+        material.emissiveIntensity = Math.min(material.emissiveIntensity ?? 0.2, 0.5);
+      }
+      return material;
+    });
+  });
+}
+
 interface PBRMaps {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
