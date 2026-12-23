@@ -697,7 +697,7 @@ let touchDescendHeld = false;
 let joyX = 0;
 let joyY = 0;
 let joySprint = false;
-const touchLookSens = 0.0052;
+const touchLookSens = 0.0078;
 
 applyGraphicsTier(gfxTier);
 
