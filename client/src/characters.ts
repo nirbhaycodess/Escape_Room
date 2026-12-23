@@ -19,6 +19,41 @@ export function lerpAngle(current: number, target: number, t: number): number {
   return current + diff * t;
 }
 
+/**
+ * Stops visual glows/auras/halos/particles and lays a rig flat on the floor
+ * at local y = 0.14 (relative to a parent positioned at floorY).
+ */
+export function applyCorpsePose(group: THREE.Group, yaw: number): void {
+  group.traverse((obj) => {
+    if (
+      obj instanceof THREE.Points ||
+      obj instanceof THREE.PointLight ||
+      obj instanceof THREE.SpotLight
+    ) {
+      obj.visible = false;
+      return;
+    }
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh) {
+      const mat = mesh.material as THREE.MeshBasicMaterial | THREE.MeshStandardMaterial | undefined;
+      if (
+        mesh.geometry instanceof THREE.RingGeometry ||
+        (mat && 'blending' in mat && mat.blending === THREE.AdditiveBlending)
+      ) {
+        mesh.visible = false;
+      }
+      if (mesh.name.toLowerCase().includes('halo')) {
+        mesh.visible = false;
+      }
+    }
+  });
+  group.rotation.order = 'YXZ';
+  group.rotation.set(-Math.PI / 2, yawToModelRotationY(yaw), 0.18);
+  group.position.set(0, 0.14, 0);
+  group.scale.set(1, 0.96, 1);
+  group.visible = true;
+}
+
 export interface AnimationOptions {
   targetPos?: THREE.Vector3 | null;
   flashlightHit?: boolean;
@@ -36,6 +71,7 @@ export interface CharacterRig {
     optsOrTarget?: THREE.Vector3 | AnimationOptions | null,
     flashlightHit?: boolean
   ) => void;
+  dispose?: () => void;
 }
 
 interface PBRMaps {
@@ -813,7 +849,6 @@ export function createGhostRig(): CharacterRig {
   group.add(ring);
 
   applyShadows(bodyPivot);
-  const tmpTarget = new THREE.Vector3();
 
   return {
     group,
@@ -822,27 +857,16 @@ export function createGhostRig(): CharacterRig {
       bodyPivot.position.y = 0.16 + Math.sin(timeSec * 3.0) * 0.12;
       bodyPivot.scale.set(1 + breath * 0.6, 1 + breath, 1 + breath * 0.6);
 
-      // Uncanny neck twitch
       // Uncanny neck twitch (respects player.yaw — no world lookAt override)
       const twitch = Math.sin(timeSec * 19.0) > 0.96 ? (Math.sin(timeSec * 83.0) * 0.22) : 0;
       headPivot.rotation.y = Math.sin(timeSec * 0.7) * 0.06;
       headPivot.rotation.z = Math.sin(timeSec * 1.4) * 0.1 + twitch;
       halo.rotation.z = timeSec * 1.3;
 
-      const targetPos =
-        optsOrTarget && !(optsOrTarget instanceof THREE.Vector3)
-          ? optsOrTarget.targetPos ?? null
-          : optsOrTarget ?? null;
       const isFlashHit =
         optsOrTarget && !(optsOrTarget instanceof THREE.Vector3)
           ? Boolean(optsOrTarget.flashlightHit)
           : Boolean(flashlightHit);
-      // Track nearest survivor within 14m
-      if (targetPos && group.position.distanceTo(targetPos) <= 14) {
-        tmpTarget.copy(targetPos);
-        tmpTarget.y += 1.55;
-        headPivot.lookAt(tmpTarget);
-      }
 
       // Flashlight catchlight flare + chromatic rim jitter
       if (isFlashHit) {
@@ -1071,7 +1095,6 @@ export function createNunGhostRig(): CharacterRig {
   group.add(aura);
 
   applyShadows(bodyPivot);
-  const tmpTarget = new THREE.Vector3();
 
   return {
     group,
@@ -1089,20 +1112,10 @@ export function createNunGhostRig(): CharacterRig {
       headPivot.rotation.x = Math.sin(timeSec * 0.9) * 0.05;
       crossPivot.rotation.z = Math.sin(timeSec * 2.2) * 0.09 + burst * 0.4;
 
-      const targetPos =
-        optsOrTarget && !(optsOrTarget instanceof THREE.Vector3)
-          ? optsOrTarget.targetPos ?? null
-          : optsOrTarget ?? null;
       const isFlashHit =
         optsOrTarget && !(optsOrTarget instanceof THREE.Vector3)
           ? Boolean(optsOrTarget.flashlightHit)
           : Boolean(flashlightHit);
-      // Track nearest survivor within 14m
-      if (targetPos && group.position.distanceTo(targetPos) <= 14) {
-        tmpTarget.copy(targetPos);
-        tmpTarget.y += 1.55;
-        headPivot.lookAt(tmpTarget);
-      }
 
       // Flashlight catchlight flare & crimson distortion jitter!
       if (isFlashHit) {
@@ -1310,7 +1323,6 @@ export function createPlushGhostRig(): CharacterRig {
   group.add(aura);
 
   applyShadows(bodyPivot);
-  const tmpTarget = new THREE.Vector3();
 
   return {
     group,
@@ -1324,19 +1336,10 @@ export function createPlushGhostRig(): CharacterRig {
       headPivot.rotation.y = Math.sin(timeSec * 0.8) * 0.06;
       headPivot.rotation.z = Math.sin(timeSec * 1.9) * 0.14 + twitch;
 
-      const targetPos =
-        optsOrTarget && !(optsOrTarget instanceof THREE.Vector3)
-          ? optsOrTarget.targetPos ?? null
-          : optsOrTarget ?? null;
       const isFlashHit =
         optsOrTarget && !(optsOrTarget instanceof THREE.Vector3)
           ? Boolean(optsOrTarget.flashlightHit)
           : Boolean(flashlightHit);
-      if (targetPos && group.position.distanceTo(targetPos) <= 14) {
-        tmpTarget.copy(targetPos);
-        tmpTarget.y += 1.55;
-        headPivot.lookAt(tmpTarget);
-      }
 
       if (isFlashHit) {
         eyeGlintMat.color.setHex(0xffffff);
@@ -1490,10 +1493,15 @@ export function createMedicAngelRig(): CharacterRig {
   let ribbonRightPivot: THREE.Group | null = null;
   let headPivot: THREE.Group | null = null;
   let usingNewHealerGlb = false;
+  let disposed = false;
+  let glbApplied = false;
 
   medicGltfLoader.load(
     '/models/healer_angel.glb',
     (gltf) => {
+      // Ignore late/duplicate GLB callbacks if rig was disposed or already populated
+      if (disposed || glbApplied) return;
+      glbApplied = true;
       const model = gltf.scene;
       // Normalize mid-air floating height (head top ~1.92m, tall wing tips ~2.45m, feet hovering at y~0.08)
       const scale = 0.82;
@@ -1662,6 +1670,14 @@ export function createMedicAngelRig(): CharacterRig {
         }
         moteGeo.attributes.position.needsUpdate = true;
       }
+    },
+    dispose() {
+      disposed = true;
+      moteGeo.dispose();
+      moteMat.dispose();
+      healRing.geometry.dispose();
+      healRingMat.dispose();
+      for (const m of glowMats) m.dispose();
     },
   };
 }

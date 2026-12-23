@@ -2,7 +2,9 @@ import http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import crypto from 'node:crypto';
 import type {
+  AbilityEligibility,
   ClientMessage,
+  DeathRemains,
   EscapeDoorSnapshot,
   GhostId,
   KeySnapshot,
@@ -38,6 +40,7 @@ import {
   SURVIVOR_SPAWNS,
   findNearestDoor,
   findNearestHidingSpot,
+  getSupportHeight,
   hasLineOfSight,
   isPointBlockedBySolid,
   raycastSolid,
@@ -48,9 +51,25 @@ const port = Number(process.env.PORT ?? 8080);
 const dt = 1 / 20;
 const MIN_PLAYERS_TO_START = 2;
 const MAX_PLAYERS = 5;
+const SURVIVOR_MAX_HP = 100;
+const KNIFE_DAMAGE = 25;         // Exact 4-hit elimination: 100 -> 75 -> 50 -> 25 -> 0
+const KNIFE_REACH = 2.6;         // Close-range melee reach
+const KNIFE_COOLDOWN = 1.1;      // Per-swing cooldown prevents mashing
+const KNIFE_MIN_DOT = 0.35;      // Forward facing/cone check
+const HIT_INVULN_TIME = 0.45;    // Brief post-hit invulnerability/recoil
+const MEDIC_HEAL_AMOUNT = 35;
+const MEDIC_HEAL_RADIUS = 5.5;
+const VEIL_NEAR_RANGE = 18.0;
+const WARDEN_FREEZE_RANGE = 18.0;
 const GHOST_IDS: GhostId[] = ['plush_doll', 'nun_phantom', 'wraith'];
 const SURVIVOR_CLASSES: SurvivorClass[] = ['tracker', 'medic', 'veil', 'warden'];
 const LURE_SOUNDS: Array<'footsteps' | 'door' | 'whisper'> = ['footsteps', 'door', 'whisper'];
+
+const DEFAULT_ELIGIBILITY: AbilityEligibility = {
+  eligible: false,
+  reason: 'COOLDOWN',
+  message: 'Unassigned',
+};
 
 type ServerProjectile = ProjectileSnapshot & {
   ownerId: string;
@@ -88,6 +107,7 @@ type Room = {
   keys: KeySnapshot[];
   escapeDoors: EscapeDoorSnapshot[];
   projectiles: ServerProjectile[];
+  remains: DeathRemains[];
   events: WorldEvent[];
   healPulseUntil: number;
   lastHealedIds: string[];
@@ -223,10 +243,14 @@ function createPlayer(id: string, ws: WebSocket, name: string, index: number): P
     yaw: sp.yaw,
     pitch: 0,
     hp: 100,
+    maxHp: SURVIVOR_MAX_HP,
     stamina: 100,
     cooldowns: [0, 0, 0, 0, 0],
     usesLeft: [-1, -1, -1, -1, -1],
     weaponCooldown: 0,
+    knifeSwingUntil: 0,
+    abilityEligibility: { ...DEFAULT_ELIGIBILITY },
+    canFreezeGhost: false,
     flareActive: false,
     dashActive: false,
     antiGravActive: false,
@@ -270,6 +294,7 @@ function snapshot(r: Room): RoomSnapshot {
     keys: r.keys,
     escapeDoors: r.escapeDoors,
     projectiles: r.projectiles.map(({ ownerId, traveled, maxDist, damage, ...pr }) => pr),
+    remains: r.remains,
     events: r.events,
     healPulseUntil: Number(r.healPulseUntil.toFixed(2)),
     lastHealedIds: r.timeSec < r.healPulseUntil ? r.lastHealedIds : [],
@@ -313,6 +338,7 @@ function resetMatchEntities(r: Room, clearRoles = false) {
   r.keys = freshKeys();
   r.escapeDoors = freshEscapeDoors();
   r.projectiles = [];
+  r.remains = [];
   r.events = [];
   r.healPulseUntil = 0;
   r.lastHealedIds = [];
@@ -335,11 +361,18 @@ function resetMatchEntities(r: Room, clearRoles = false) {
       yaw: sp.yaw,
       pitch: 0,
       status: 'ALIVE',
-      hp: p.role === 'ghost' ? 999 : 100,
+      hp: p.role === 'ghost' ? 999 : SURVIVOR_MAX_HP,
+      maxHp: p.role === 'ghost' ? 999 : SURVIVOR_MAX_HP,
       stamina: 100,
       cooldowns: [0, 0, 0, 0, 0] as [number, number, number, number, number],
       usesLeft: initialUsesLeft(p.role, p.survivorClass),
       weaponCooldown: 0,
+      knifeSwingUntil: 0,
+      abilityEligibility:
+        p.role === 'survivor' && p.survivorClass === 'tracker'
+          ? { eligible: true, reason: 'PASSIVE_ALWAYS_ON', message: 'Always tracking Ghost' }
+          : { eligible: true, reason: 'READY', message: 'Ready' },
+      canFreezeGhost: false,
       hit: 0,
       antiGrav: 0,
       flareActive: false,
@@ -369,25 +402,164 @@ function resetMatchEntities(r: Room, clearRoles = false) {
 function damageSurvivor(r: Room, s: Player, amount: number): void {
   if (s.hit > 0 || s.status === 'DEAD' || s.status === 'ESCAPED') return;
   s.hp = Math.max(0, s.hp - amount);
-  s.hit = 0.55;
+  s.hit = HIT_INVULN_TIME;
   // Taking damage snaps Survivor out of hypnosis!
   if (s.hypnotizedUntil > r.timeSec) s.hypnotizedUntil = 0;
+  const lethal = s.hp <= 0;
   r.events.push({
-    kind: 'hit_spark',
+    kind: 'blood_burst',
     id: crypto.randomUUID().slice(0, 6),
     x: s.x,
-    y: s.y + 1.2,
+    y: s.y + 1.15,
     z: s.z,
-    until: r.timeSec + 0.5,
+    lethal,
+    until: r.timeSec + 0.75,
   });
-  if (s.hp <= 0) {
+  if (lethal) {
     s.status = 'DEAD';
     s.hiddenSpotId = null;
     s.flashlightOn = false;
     s.invisibleUntil = 0;
     s.hypnotizedUntil = 0;
+    // Spawn persistent horror corpse + expanding blood pool at exact kill coordinates
+    if (!r.remains.some((rem) => rem.playerId === s.id)) {
+      const floorY = getSupportHeight(s.x, s.z, s.y, SURVIVOR_RADIUS);
+      r.remains.push({
+        id: `rem_${s.id}_${Math.floor(r.timeSec * 100)}`,
+        playerId: s.id,
+        victimName: s.name,
+        survivorClass: s.survivorClass ?? 'tracker',
+        x: s.x,
+        y: s.y,
+        z: s.z,
+        yaw: s.yaw,
+        floorY,
+        diedAt: Number(r.timeSec.toFixed(2)),
+        bloodRadius: 1.15,
+      });
+    }
     pushNotice(r, `${s.name} was eliminated!`);
   }
+}
+
+function evaluateSurvivorAbilityEligibility(
+  r: Room,
+  p: Player,
+  gs: Player[]
+): { eligibility: AbilityEligibility; canFreezeGhost: boolean } {
+  if (p.status === 'DEAD' || p.status === 'ESCAPED') {
+    return {
+      eligibility: { eligible: false, reason: 'DEAD', message: 'Eliminated' },
+      canFreezeGhost: false,
+    };
+  }
+  if (p.survivorClass === 'tracker') {
+    // Always-on passive ghost tracking (no cooldown/charge lockout!)
+    return {
+      eligibility: { eligible: true, reason: 'PASSIVE_ALWAYS_ON', message: 'Always tracking Ghost' },
+      canFreezeGhost: false,
+    };
+  }
+  if (p.status === 'HIDDEN') {
+    return {
+      eligibility: { eligible: false, reason: 'HIDDEN', message: 'Exit hiding spot to use' },
+      canFreezeGhost: false,
+    };
+  }
+
+  const g = gs[0] ?? null;
+  const distToGhost = g ? Math.hypot(g.x - p.x, g.y - p.y, g.z - p.z) : Infinity;
+
+  if (p.survivorClass === 'medic') {
+    if (p.cooldowns[0] > 0) {
+      return {
+        eligibility: { eligible: false, reason: 'COOLDOWN', message: `Cooldown (${Math.ceil(p.cooldowns[0])}s)` },
+        canFreezeGhost: false,
+      };
+    }
+    if (p.hp >= SURVIVOR_MAX_HP) {
+      return {
+        eligibility: { eligible: false, reason: 'FULL_HP', message: 'Full HP (100/100)' },
+        canFreezeGhost: false,
+      };
+    }
+    if (p.hp < 50) {
+      return {
+        eligibility: { eligible: false, reason: 'HP_BELOW_50', message: 'Need ≥50 HP to heal' },
+        canFreezeGhost: false,
+      };
+    }
+    return {
+      eligibility: { eligible: true, reason: 'READY', message: `Heal +${MEDIC_HEAL_AMOUNT} HP (${MEDIC_HEAL_RADIUS}m)` },
+      canFreezeGhost: false,
+    };
+  }
+
+  if (p.survivorClass === 'veil') {
+    if (p.usesLeft[0] <= 0) {
+      return {
+        eligibility: { eligible: false, reason: 'NO_CHARGES', message: 'No charges left (0/3)' },
+        canFreezeGhost: false,
+      };
+    }
+    if (p.cooldowns[0] > 0) {
+      return {
+        eligibility: { eligible: false, reason: 'COOLDOWN', message: `Cooldown (${Math.ceil(p.cooldowns[0])}s)` },
+        canFreezeGhost: false,
+      };
+    }
+    if (distToGhost > VEIL_NEAR_RANGE) {
+      return {
+        eligibility: { eligible: false, reason: 'NO_GHOST_NEAR', message: `Ghost must be ≤${VEIL_NEAR_RANGE}m` },
+        canFreezeGhost: false,
+      };
+    }
+    return {
+      eligibility: { eligible: true, reason: 'READY', message: '10s Stealth (Ghost near)' },
+      canFreezeGhost: false,
+    };
+  }
+
+  if (p.survivorClass === 'warden') {
+    const hasLOS = Boolean(
+      g &&
+      distToGhost <= WARDEN_FREEZE_RANGE &&
+      hasLineOfSight(
+        p.x,
+        p.y + SURVIVOR_EYE_HEIGHT,
+        p.z,
+        g.x,
+        g.y + GHOST_EYE_HEIGHT,
+        g.z,
+        r.openDoors
+      )
+    );
+    const canFreeze = hasLOS && p.usesLeft[0] > 0 && p.cooldowns[0] <= 0;
+    if (p.usesLeft[0] <= 0) {
+      return {
+        eligibility: { eligible: false, reason: 'NO_CHARGES', message: 'No charges left (0/3)' },
+        canFreezeGhost: false,
+      };
+    }
+    if (p.cooldowns[0] > 0) {
+      return {
+        eligibility: { eligible: false, reason: 'COOLDOWN', message: `Cooldown (${Math.ceil(p.cooldowns[0])}s)` },
+        canFreezeGhost: false,
+      };
+    }
+    if (!hasLOS) {
+      return {
+        eligibility: { eligible: false, reason: 'NO_LINE_OF_SIGHT', message: `Need Ghost LOS ≤${WARDEN_FREEZE_RANGE}m` },
+        canFreezeGhost: false,
+      };
+    }
+    return {
+      eligibility: { eligible: true, reason: 'READY', message: 'Freeze Ghost 10s!' },
+      canFreezeGhost: canFreeze,
+    };
+  }
+
+  return { eligibility: { ...DEFAULT_ELIGIBILITY }, canFreezeGhost: false };
 }
 
 function lookVector(yaw: number, pitch: number): { x: number; y: number; z: number } {
@@ -400,23 +572,29 @@ function lookVector(yaw: number, pitch: number): { x: number; y: number; z: numb
 }
 
 function handleSurvivorAbility(r: Room, p: Player, gs: Player[], ss: Player[]): void {
-  if (p.cooldowns[0] > 0) return;
+  const { eligibility } = evaluateSurvivorAbilityEligibility(r, p, gs);
+  p.abilityEligibility = eligibility;
 
   if (p.survivorClass === 'tracker') {
-    p.cooldowns[0] = 8.0;
+    // Always-on passive tracker — optional soft radar pulse ping with zero lockout
     p.radarPulseUntil = r.timeSec + 2.5;
     return;
   }
 
+  if (!eligibility.eligible) {
+    pushNotice(r, eligibility.message, 1.8);
+    return;
+  }
+
   if (p.survivorClass === 'medic') {
-    // +35 HP to self and any alive/hidden survivors within 5m (25s cooldown, server-authoritative)
+    // Heal Medic + nearby Survivors within 5.5m, clamped to 100 HP (25s cooldown)
     p.cooldowns[0] = 25.0;
     const healedIds: string[] = [];
     for (const s of ss) {
       if (s.status !== 'ALIVE' && s.status !== 'HIDDEN') continue;
       const dist = Math.hypot(s.x - p.x, s.y - p.y, s.z - p.z);
-      if (dist <= 5.0) {
-        s.hp = Math.min(100, s.hp + 35);
+      if (dist <= MEDIC_HEAL_RADIUS) {
+        s.hp = Math.min(SURVIVOR_MAX_HP, s.hp + MEDIC_HEAL_AMOUNT);
         healedIds.push(s.id);
       }
     }
@@ -428,42 +606,25 @@ function handleSurvivorAbility(r: Room, p: Player, gs: Player[], ss: Player[]): 
       x: p.x,
       y: p.y + 0.15,
       z: p.z,
-      radius: 5.0,
+      radius: MEDIC_HEAL_RADIUS,
       until: r.timeSec + 2.2,
     });
-    pushNotice(r, `${p.name} used Medic Heal (${healedIds.length} healed, +35 HP)!`, 2.6);
+    pushNotice(r, `${p.name} used Medic Heal (${healedIds.length} healed, +${MEDIC_HEAL_AMOUNT} HP)!`, 2.6);
     return;
   }
 
   if (p.survivorClass === 'veil') {
-    if (p.usesLeft[0] <= 0) return;
     p.usesLeft[0] -= 1;
     p.cooldowns[0] = 30.0;
     p.invisibleUntil = r.timeSec + 10.0;
     p.flashlightOn = false;
+    pushNotice(r, `${p.name} vanished into Veil (10s)!`, 2.2);
     return;
   }
 
   if (p.survivorClass === 'warden') {
-    if (p.usesLeft[0] <= 0) return;
     const g = gs[0];
     if (!g) return;
-    const dist = Math.hypot(g.x - p.x, g.y - p.y, g.z - p.z);
-    const hasLOS =
-      dist <= 18.0 &&
-      hasLineOfSight(
-        p.x,
-        p.y + SURVIVOR_EYE_HEIGHT,
-        p.z,
-        g.x,
-        g.y + GHOST_EYE_HEIGHT,
-        g.z,
-        r.openDoors
-      );
-    if (!hasLOS) {
-      pushNotice(r, 'No direct line-of-sight to Ghost (<=18m)!', 1.8);
-      return;
-    }
     p.usesLeft[0] -= 1;
     p.cooldowns[0] = 30.0;
     g.frozenUntil = r.timeSec + 10.0;
@@ -593,24 +754,42 @@ function handleGhostAbility(r: Room, p: Player, slot: 0 | 1 | 2 | 3 | 4, ss: Pla
   }
 }
 
-function handleGhostFire(r: Room, g: Player): void {
+function handleGhostFire(r: Room, g: Player, ss: Player[]): void {
   if (g.frozenUntil > r.timeSec || g.weaponCooldown > 0) return;
-  g.weaponCooldown = 1.8;
-  const look = lookVector(g.yaw, g.pitch);
-  const speed = 34.0;
-  r.projectiles.push({
-    id: crypto.randomUUID().slice(0, 6),
-    ownerId: g.id,
-    x: g.x + look.x * 0.65,
-    y: g.y + GHOST_EYE_HEIGHT + look.y * 0.55 - 0.12,
-    z: g.z + look.z * 0.65,
-    vx: look.x * speed,
-    vy: look.y * speed,
-    vz: look.z * speed,
-    traveled: 0,
-    maxDist: 26.0,
-    damage: 38, // 35-40 HP per hit!
-  });
+  g.weaponCooldown = KNIFE_COOLDOWN; // 1.1s per-swing cooldown
+  g.knifeSwingUntil = r.timeSec + 0.32;
+
+  const fwdX = -Math.sin(g.yaw);
+  const fwdZ = -Math.cos(g.yaw);
+
+  let bestTarget: Player | null = null;
+  let bestDist = Infinity;
+  for (const s of ss) {
+    if (s.status !== 'ALIVE' || s.hit > 0) continue;
+    const dx = s.x - g.x;
+    const dy = s.y - g.y;
+    const dz = s.z - g.z;
+    if (Math.abs(dy) > 1.8) continue;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist > KNIFE_REACH) continue;
+
+    const hDist = Math.hypot(dx, dz);
+    if (hDist > 0.95) {
+      const dot = (dx * fwdX + dz * fwdZ) / hDist;
+      if (dot < KNIFE_MIN_DOT) continue; // Forward facing/cone validation
+    }
+    if (!hasLineOfSight(g.x, g.y + GHOST_EYE_HEIGHT, g.z, s.x, s.y + 1.1, s.z, r.openDoors)) {
+      continue;
+    }
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestTarget = s;
+    }
+  }
+
+  if (bestTarget) {
+    damageSurvivor(r, bestTarget, KNIFE_DAMAGE); // Exact 25 HP per hit (4-hit kill)
+  }
 }
 
 function handleInteract(r: Room, p: Player, survivors: Player[]): void {
@@ -720,7 +899,7 @@ function handleInteract(r: Room, p: Player, survivors: Player[]): void {
       s.y = spot.exitY;
       s.z = spot.exitZ;
       s.vy = 0;
-      damageSurvivor(r, s, 40);
+      damageSurvivor(r, s, KNIFE_DAMAGE);
     }
   }
 }
@@ -821,7 +1000,7 @@ function step(r: Room) {
 
     if (p.pendingFire) {
       p.pendingFire = false;
-      if (p.role === 'ghost') handleGhostFire(r, p);
+      if (p.role === 'ghost') handleGhostFire(r, p, ss);
     }
 
     // Frozen Ghost cannot move!
@@ -935,6 +1114,13 @@ function step(r: Room) {
     r.winner = 'GHOST';
     pushNotice(r, 'All Survivors eliminated! GHOST WINS!', 8.0);
   }
+
+  // Recompute authoritative Survivor ability eligibility & Warden LOS status each tick
+  for (const s of ss) {
+    const res = evaluateSurvivorAbilityEligibility(r, s, gs);
+    s.abilityEligibility = res.eligibility;
+    s.canFreezeGhost = res.canFreezeGhost;
+  }
 }
 
 wss.on('connection', (ws) => {
@@ -960,6 +1146,19 @@ wss.on('connection', (ws) => {
         send(ws, { type: 'ERROR', message: 'Please enter a display name.' });
         return;
       }
+      // Prevent one WebSocket from registering twice across rooms or inside a room
+      if (room) {
+        for (const [pid, existing] of room.players) {
+          if (pid === id || existing.ws === ws) room.players.delete(pid);
+        }
+        if (room.players.size > 0) {
+          if (!room.players.has(room.hostId)) room.hostId = room.players.keys().next().value!;
+          broadcast(room);
+        } else {
+          rooms.delete(room.code);
+        }
+        room = null;
+      }
       room = {
         code: genCode(),
         hostId: id,
@@ -974,6 +1173,7 @@ wss.on('connection', (ws) => {
         keys: freshKeys(),
         escapeDoors: freshEscapeDoors(),
         projectiles: [],
+        remains: [],
         events: [],
         healPulseUntil: 0,
         lastHealedIds: [],
@@ -1013,6 +1213,21 @@ wss.on('connection', (ws) => {
       if (joinedRoom.deleteTimer) {
         clearTimeout(joinedRoom.deleteTimer);
         delete joinedRoom.deleteTimer;
+      }
+      // Prevent duplicate registration for the same WebSocket connection
+      if (room && room !== joinedRoom) {
+        for (const [pid, existing] of room.players) {
+          if (pid === id || existing.ws === ws) room.players.delete(pid);
+        }
+        if (room.players.size > 0) {
+          if (!room.players.has(room.hostId)) room.hostId = room.players.keys().next().value!;
+          broadcast(room);
+        } else {
+          rooms.delete(room.code);
+        }
+      }
+      for (const [pid, existing] of joinedRoom.players) {
+        if (pid === id || existing.ws === ws) joinedRoom.players.delete(pid);
       }
       room = joinedRoom;
       room.players.set(id, createPlayer(id, ws, cleanName, room.players.size));
@@ -1058,6 +1273,8 @@ wss.on('connection', (ws) => {
       console.log(`[RESTART_ROOM] room=${room.code}`);
       broadcast(room);
     } else if (msg.type === 'INPUT' && room.phase === 'IN_MATCH') {
+      // Dead or escaped players are strictly frozen at their final coordinates
+      if (me.status === 'DEAD' || me.status === 'ESCAPED') return;
       const inp = msg.input;
       me.input = {
         moveX: Math.max(-1, Math.min(1, Number.isFinite(inp.moveX) ? inp.moveX : 0)),
@@ -1080,13 +1297,15 @@ wss.on('connection', (ws) => {
 
   ws.on('close', () => {
     if (!room) return;
-    room.players.delete(id);
+    for (const [pid, existing] of room.players) {
+      if (pid === id || existing.ws === ws) room.players.delete(pid);
+    }
     if (!room.players.size) {
       room.deleteTimer = setTimeout(() => {
         if (rooms.get(room!.code) === room && room!.players.size === 0) rooms.delete(room!.code);
       }, 25_000);
     } else {
-      if (room.hostId === id) room.hostId = room.players.keys().next().value!;
+      if (!room.players.has(room.hostId)) room.hostId = room.players.keys().next().value!;
       broadcast(room);
     }
   });

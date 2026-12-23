@@ -16,6 +16,38 @@ export interface PlayerInput {
   interact: boolean;
 }
 
+export type AbilityEligibilityReason =
+  | 'READY'
+  | 'PASSIVE_ALWAYS_ON'
+  | 'FULL_HP'
+  | 'HP_BELOW_50'
+  | 'NO_GHOST_NEAR'
+  | 'NO_LINE_OF_SIGHT'
+  | 'COOLDOWN'
+  | 'NO_CHARGES'
+  | 'HIDDEN'
+  | 'DEAD';
+
+export interface AbilityEligibility {
+  eligible: boolean;
+  reason: AbilityEligibilityReason;
+  message: string;
+}
+
+export interface DeathRemains {
+  id: string;
+  playerId: string;
+  victimName: string;
+  survivorClass: SurvivorClass;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  floorY: number;
+  diedAt: number;
+  bloodRadius: number;
+}
+
 export interface PlayerSnapshot {
   id: string;
   name: string;
@@ -29,10 +61,14 @@ export interface PlayerSnapshot {
   yaw: number;
   pitch: number;
   hp: number;
+  maxHp: number;
   stamina: number;
   cooldowns: [number, number, number, number, number];
   usesLeft: [number, number, number, number, number];
   weaponCooldown: number;
+  knifeSwingUntil: number;
+  abilityEligibility: AbilityEligibility;
+  canFreezeGhost: boolean;
   flareActive: boolean;
   dashActive: boolean;
   antiGravActive: boolean;
@@ -86,7 +122,8 @@ export type WorldEvent =
   | { kind: 'heal_pulse'; id: string; x: number; y: number; z: number; radius: number; until: number }
   | { kind: 'teleport_warn'; id: string; x: number; y: number; z: number; until: number }
   | { kind: 'lure_sound'; id: string; x: number; y: number; z: number; sound: 'footsteps' | 'door' | 'whisper'; until: number }
-  | { kind: 'hit_spark'; id: string; x: number; y: number; z: number; until: number };
+  | { kind: 'hit_spark'; id: string; x: number; y: number; z: number; until: number }
+  | { kind: 'blood_burst'; id: string; x: number; y: number; z: number; lethal: boolean; until: number };
 
 export interface RoomSnapshot {
   code: string;
@@ -95,6 +132,7 @@ export interface RoomSnapshot {
   serverTime: number;
   hostId: string;
   players: PlayerSnapshot[];
+  remains: DeathRemains[];
   winner: 'SURVIVORS' | 'GHOST' | null;
   openedSpotId: string | null;
   openedSpotTimer: number;

@@ -1,9 +1,8 @@
 import * as THREE from 'three';
 import { buildArena } from './arena';
-import { createGhostRig, createMedicAngelRig, createNunGhostRig, createPlushGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, type CharacterRig } from './characters';
-import { createGhostRig, createMedicAngelRig, createNunGhostRig, createPlushGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, yawToModelRotationY, type CharacterRig } from './characters';
+import { applyCorpsePose, createGhostRig, createMedicAngelRig, createNunGhostRig, createPlushGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, yawToModelRotationY, type CharacterRig } from './characters';
 import { MatchClient } from './net';
-import type { GhostId, RoomSnapshot, SurvivorClass, WorldEvent } from '../../shared/protocol';
+import type { DeathRemains, GhostId, RoomSnapshot, SurvivorClass, WorldEvent } from '../../shared/protocol';
 
 const GHOST_LABELS: Record<GhostId, string> = {
   plush_doll: 'Cursed Plush Doll',
@@ -63,7 +62,8 @@ document.body.style.overflow = 'hidden';
 document.body.style.background = '#091110';
 document.body.appendChild(renderer.domElement);
 
-const camera = new THREE.PerspectiveCamera(74, window.innerWidth / window.innerHeight, 0.1, 80);
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.12, 80);
+camera.rotation.order = 'YXZ';
 scene.add(camera);
 
 const ambient = new THREE.AmbientLight(0x1f302e, 0.25);
@@ -268,28 +268,70 @@ class HorrorAudio {
 
 const horrorAudio = new HorrorAudio();
 
-// ---- Characters & Lights ----
+// ---- Characters & Lights (NO hardcoded online rigs — driven solely by room.players!) ----
 let soloSurvivorRigKind: 'warden' | 'veil' | 'tracker' | 'medic' = 'warden';
-let survivorRig: CharacterRig = createWardenRoboCatRig();
-let survivor = survivorRig.group;
+let soloSurvivorRig: CharacterRig | null = null;
+let soloGhostRig: CharacterRig | null = null;
 const sState: MotionState = { x: SURVIVOR_SPAWNS[0].x, y: SURVIVOR_SPAWNS[0].y, z: SURVIVOR_SPAWNS[0].z, vy: 0 };
-survivor.position.set(sState.x, sState.y, sState.z);
-scene.add(survivor);
+const gState: MotionState = { x: GHOST_SPAWN.x, y: GHOST_SPAWN.y, z: GHOST_SPAWN.z, vy: 0 };
+
+function createRigForSurvivorClass(kind: SurvivorClass): CharacterRig {
+  return kind === 'warden'
+    ? createWardenRoboCatRig()
+    : kind === 'veil'
+      ? createVeilShinobiRig()
+      : kind === 'tracker'
+        ? createTrackerPirateRig()
+        : createMedicAngelRig();
+}
+
+function createRigForGhostId(ghostId: GhostId): CharacterRig {
+  return ghostId === 'wraith'
+    ? createGhostRig()
+    : ghostId === 'plush_doll'
+      ? createPlushGhostRig()
+      : createNunGhostRig();
+}
+
+function disposeRigEntry(rig: CharacterRig): void {
+  scene.remove(rig.group);
+  rig.dispose?.();
+}
+
+function ensureSoloRigs(): void {
+  if (!soloSurvivorRig) {
+    soloSurvivorRig = createRigForSurvivorClass(soloSurvivorRigKind);
+    soloSurvivorRig.group.position.set(sState.x, sState.y, sState.z);
+    scene.add(soloSurvivorRig.group);
+  }
+  if (!soloGhostRig) {
+    soloGhostRig = createNunGhostRig();
+    soloGhostRig.group.position.set(gState.x, gState.y, gState.z);
+    scene.add(soloGhostRig.group);
+  }
+}
+
+function clearSoloRigs(): void {
+  if (soloSurvivorRig) {
+    disposeRigEntry(soloSurvivorRig);
+    soloSurvivorRig = null;
+  }
+  if (soloGhostRig) {
+    disposeRigEntry(soloGhostRig);
+    soloGhostRig = null;
+  }
+  updateHealedAuraFor('solo_medic', false, 0, 0, 0, 0);
+}
 
 function setSoloSurvivorRig(kind: 'warden' | 'veil' | 'tracker' | 'medic'): void {
   soloSurvivorRigKind = kind;
-  scene.remove(survivor);
-  survivorRig =
-    kind === 'warden'
-      ? createWardenRoboCatRig()
-      : kind === 'veil'
-        ? createVeilShinobiRig()
-        : kind === 'tracker'
-          ? createTrackerPirateRig()
-          : createMedicAngelRig();
-  survivor = survivorRig.group;
-  survivor.position.set(sState.x, sState.y, sState.z);
-  scene.add(survivor);
+  if (soloSurvivorRig) {
+    disposeRigEntry(soloSurvivorRig);
+    soloSurvivorRig = null;
+  }
+  soloSurvivorRig = createRigForSurvivorClass(kind);
+  soloSurvivorRig.group.position.set(sState.x, sState.y, sState.z);
+  scene.add(soloSurvivorRig.group);
 }
 
 // Shared rising emerald heal aura pool for ANY Survivor inside Medic's heal radius
@@ -345,25 +387,174 @@ function updateHealedAuraFor(id: string, active: boolean, x: number, y: number, 
 const playerGlow = new THREE.PointLight(0x9ec4be, 3.2, 5.2, 1.9);
 scene.add(playerGlow);
 
+// First-person flashlight parented directly to the camera so it aims naturally with your gaze
 const flashlight = new THREE.SpotLight(0xfff0d8, 165, 30, Math.PI / 4.6, 0.72, 1.3);
 flashlight.castShadow = false;
-scene.add(flashlight);
-scene.add(flashlight.target);
+flashlight.position.set(0.18, -0.14, -0.12);
+flashlight.target.position.set(0, -0.05, -10);
+camera.add(flashlight);
+camera.add(flashlight.target);
 
-const ghostRig = createNunGhostRig();
-const ghost = ghostRig.group;
-const gState: MotionState = { x: GHOST_SPAWN.x, y: GHOST_SPAWN.y, z: GHOST_SPAWN.z, vy: 0 };
-ghost.position.set(gState.x, gState.y, gState.z);
-scene.add(ghost);
-
-const remoteRigs = new Map<string, { rig: CharacterRig; role: 'survivor' | 'ghost'; key: string }>();
+type PlayerRigEntry = { rig: CharacterRig; role: 'survivor' | 'ghost'; key: string };
+const playerRigs = new Map<string, PlayerRigEntry>();
 let latestRoom: RoomSnapshot | null = null;
+const localSmoothPos = new THREE.Vector3(SURVIVOR_SPAWNS[0].x, SURVIVOR_SPAWNS[0].y, SURVIVOR_SPAWNS[0].z);
+let localSmoothInitialized = false;
 
-// ---- Pointer Lock & Camera ----
+function clearPlayerRigs(): void {
+  for (const [id, entry] of playerRigs) {
+    disposeRigEntry(entry.rig);
+    updateHealedAuraFor(id, false, 0, 0, 0, 0);
+  }
+  playerRigs.clear();
+  clearRemainsAndBlood();
+  localSmoothInitialized = false;
+}
+
+// ---- Persistent Horror Corpses, Expanding Blood Pools & Blood-Spatter Bursts ----
+const bloodPoolMat = new THREE.MeshStandardMaterial({
+  color: 0x5a040c,
+  roughness: 0.18,
+  metalness: 0.05,
+  transparent: true,
+  opacity: 0.92,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -1,
+});
+const bloodPoolGeo = new THREE.CircleGeometry(1, 24);
+type RemainsEntry = { group: THREE.Group; rig: CharacterRig; pool: THREE.Mesh; diedAt: number; targetRadius: number };
+const remainsMeshes = new Map<string, RemainsEntry>();
+
+type BloodBurstEntry = {
+  points: THREE.Points;
+  geo: THREE.BufferGeometry;
+  mat: THREE.PointsMaterial;
+  vels: Float32Array;
+  age: number;
+  maxAge: number;
+};
+const bloodBursts: BloodBurstEntry[] = [];
+const seenBloodIds = new Set<string>();
+
+function spawnBloodBurst(x: number, y: number, z: number, lethal: boolean): void {
+  const count = lethal ? 36 : 16;
+  const pos = new Float32Array(count * 3);
+  const vels = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = (lethal ? 2.8 : 1.8) * (0.35 + Math.random() * 0.85);
+    pos[i * 3] = x + (Math.random() - 0.5) * 0.25;
+    pos[i * 3 + 1] = y + (Math.random() - 0.5) * 0.3;
+    pos[i * 3 + 2] = z + (Math.random() - 0.5) * 0.25;
+    vels[i * 3] = Math.cos(a) * spd;
+    vels[i * 3 + 1] = (lethal ? 2.2 : 1.4) + Math.random() * 1.8;
+    vels[i * 3 + 2] = Math.sin(a) * spd;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({
+    color: lethal ? 0x8b0816 : 0xb91c1c,
+    size: lethal ? 0.14 : 0.1,
+    transparent: true,
+    opacity: 0.95,
+    depthWrite: false,
+  });
+  const points = new THREE.Points(geo, mat);
+  scene.add(points);
+  bloodBursts.push({ points, geo, mat, vels, age: 0, maxAge: lethal ? 0.78 : 0.52 });
+}
+
+function updateBloodBursts(dt: number): void {
+  for (let i = bloodBursts.length - 1; i >= 0; i--) {
+    const b = bloodBursts[i];
+    b.age += dt;
+    if (b.age >= b.maxAge) {
+      scene.remove(b.points);
+      b.geo.dispose();
+      b.mat.dispose();
+      bloodBursts.splice(i, 1);
+      continue;
+    }
+    const arr = b.geo.attributes.position.array as Float32Array;
+    const count = arr.length / 3;
+    for (let j = 0; j < count; j++) {
+      const idx = j * 3;
+      b.vels[idx + 1] -= 9.8 * dt;
+      arr[idx] += b.vels[idx] * dt;
+      arr[idx + 1] += b.vels[idx + 1] * dt;
+      arr[idx + 2] += b.vels[idx + 2] * dt;
+    }
+    b.geo.attributes.position.needsUpdate = true;
+    b.mat.opacity = Math.max(0, 1 - b.age / b.maxAge);
+  }
+}
+
+function syncRemains(remains: DeathRemains[], serverTime: number): void {
+  const seen = new Set<string>();
+  for (const rem of remains) {
+    seen.add(rem.id);
+    let entry = remainsMeshes.get(rem.id);
+    if (!entry) {
+      const floorY = Number.isFinite(rem.floorY) ? rem.floorY : rem.y;
+      const group = new THREE.Group();
+      group.position.set(rem.x, floorY, rem.z);
+      group.visible = true;
+
+      // Glossy dark-red blood pool decal directly beneath corpse at floorY + 0.015
+      const pool = new THREE.Mesh(bloodPoolGeo, bloodPoolMat);
+      pool.rotation.x = -Math.PI / 2;
+      pool.position.y = 0.015;
+      pool.scale.setScalar(0.25);
+      group.add(pool);
+
+      // Fallen/collapsed victim rig laid flat on floorY + 0.14 with glows/halos/particles hidden
+      const rig = createRigForSurvivorClass(rem.survivorClass);
+      applyCorpsePose(rig.group, rem.yaw);
+      group.add(rig.group);
+
+      scene.add(group);
+      entry = { group, rig, pool, diedAt: rem.diedAt, targetRadius: rem.bloodRadius || 1.15 };
+      remainsMeshes.set(rem.id, entry);
+    }
+    entry.group.visible = true;
+    // Smoothly expand blood pool from 0.25m to 1.15m over the first 3 seconds after death
+    const grow = Math.min(1, Math.max(0, (serverTime - entry.diedAt) / 3.0));
+    const rad = 0.25 + grow * (entry.targetRadius - 0.25);
+    entry.pool.scale.set(rad, rad * 0.92, 1);
+  }
+  for (const [id, entry] of remainsMeshes) {
+    if (!seen.has(id)) {
+      scene.remove(entry.group);
+      entry.rig.dispose?.();
+      remainsMeshes.delete(id);
+    }
+  }
+}
+
+function clearRemainsAndBlood(): void {
+  for (const [, entry] of remainsMeshes) {
+    scene.remove(entry.group);
+    entry.rig.dispose?.();
+  }
+  remainsMeshes.clear();
+  deathAnchor = null;
+  lastDeathBannerText = '';
+  deathBanner.style.display = 'none';
+  for (const b of bloodBursts) {
+    scene.remove(b.points);
+    b.geo.dispose();
+    b.mat.dispose();
+  }
+  bloodBursts.length = 0;
+  seenBloodIds.clear();
+}
+
+// ---- Pointer Lock & First-Person Eye Camera ----
 let yaw = 0;
 let pitch = 0;
 let smoothedStairPitch = 0;
-let thirdPersonChase = false;
+let walkBobPhase = 0;
 const sensitivity = 0.0024;
 let hiddenYawOffset = 0;
 let spectatorIndex = 0;
@@ -383,7 +574,7 @@ window.addEventListener('mousemove', (e) => {
       pitch = Math.max(-0.28, Math.min(0.28, pitch - e.movementY * sensitivity));
     } else {
       yaw -= e.movementX * sensitivity;
-      pitch = Math.max(-1.15, Math.min(1.15, pitch - e.movementY * sensitivity));
+      pitch = Math.max(-1.25, Math.min(1.25, pitch - e.movementY * sensitivity));
     }
   }
 });
@@ -403,7 +594,6 @@ window.addEventListener('keydown', (e) => {
       if (inOnlineMatch() && me?.status === 'DEAD') spectatorIndex++;
     }
     if (e.code === 'KeyF') queuedInteract = true;
-    if (e.code === 'KeyV' && !getCurrentHiddenSpot()) thirdPersonChase = !thirdPersonChase;
     if (e.code === 'KeyE' && getActiveRole() === 'survivor') queuedAbility = 0;
     if (getActiveRole() === 'ghost') {
       if (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') queuedAbility = 0; // Teleport
@@ -492,6 +682,13 @@ noticeBanner.style.cssText =
   'position:fixed;left:50%;top:64px;transform:translateX(-50%);pointer-events:none;z-index:7;display:none;background:rgba(9,16,16,.9);border:1px solid #f59e0b;color:#fde68a;font:700 14px ui-monospace,monospace;padding:7px 16px;border-radius:6px;';
 document.body.appendChild(noticeBanner);
 
+const deathBanner = document.createElement('div');
+deathBanner.style.cssText =
+  'position:fixed;left:50%;bottom:84px;transform:translateX(-50%);pointer-events:none;z-index:8;display:none;background:rgba(28,4,8,.92);border:1px solid #b91c1c;color:#fecaca;font:700 13px/1.5 ui-monospace,monospace;padding:10px 18px;border-radius:8px;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.6);';
+document.body.appendChild(deathBanner);
+let lastDeathBannerText = '';
+let deathAnchor: { x: number; floorY: number; z: number; yaw: number } | null = null;
+
 const matchBanner = document.createElement('div');
 matchBanner.style.cssText =
   'position:fixed;left:50%;top:22%;transform:translateX(-50%);z-index:11;display:none;background:rgba(5,9,9,.94);border:1px solid #5eead4;color:#f8fafc;font:700 24px ui-monospace,monospace;padding:18px 30px;border-radius:10px;text-align:center;';
@@ -510,12 +707,12 @@ hpWrap.style.cssText =
 hpWrap.innerHTML = `<span id="hpLabel">HP 100/100</span><div style="width:140px;height:10px;background:#1e293b;border-radius:5px;overflow:hidden"><div id="hpFill" style="height:100%;width:100%;background:#10b981;transition:width 120ms ease"></div></div><span id="keyBadge" style="color:#fbbf24">KEY: —</span>`;
 document.body.appendChild(hpWrap);
 
-// Tracker Mini-Map Radar Canvas
+// Survivor-Only Squad Mini-Map / Floor Radar Canvas (NEVER rendered for Ghost!)
 const radarCanvas = document.createElement('canvas');
-radarCanvas.width = 128;
-radarCanvas.height = 128;
+radarCanvas.width = 156;
+radarCanvas.height = 156;
 radarCanvas.style.cssText =
-  'position:fixed;top:12px;right:12px;pointer-events:none;z-index:6;display:none;border-radius:50%;border:2px solid rgba(94,234,212,.55);background:rgba(4,12,12,.82);';
+  'position:fixed;top:12px;right:12px;pointer-events:none;z-index:6;display:none;border-radius:50%;border:2px solid rgba(94,234,212,.55);background:rgba(4,12,12,.86);box-shadow:0 8px 28px rgba(0,0,0,.55);';
 document.body.appendChild(radarCanvas);
 const radarCtx = radarCanvas.getContext('2d')!;
 
@@ -587,13 +784,18 @@ copyCodeButton.addEventListener('click', () => {
 });
 
 exploreSoloButton.addEventListener('click', () => {
+  clearPlayerRigs();
   soloMode = true;
+  ensureSoloRigs();
   lobby.style.display = 'none';
   horrorAudio.unlock();
 });
 
 retryButtons.forEach((b) => b.addEventListener('click', () => network.reconnect()));
-restartBtn.addEventListener('click', () => network.restartRoom());
+restartBtn.addEventListener('click', () => {
+  clearPlayerRigs();
+  network.restartRoom();
+});
 
 createJoin.addEventListener('submit', (event) => {
   event.preventDefault();
@@ -629,9 +831,13 @@ network = new MatchClient(
   (room) => {
     const prevPhase = latestRoom?.phase;
     latestRoom = room;
-    soloMode = false;
+    if (soloMode) {
+      soloMode = false;
+      clearSoloRigs();
+    }
     if (room.phase === 'LOBBY' && prevPhase !== 'LOBBY') {
       playedLureIds.clear();
+      clearPlayerRigs();
     }
     createJoin.style.display = 'none';
     roomView.style.display = 'grid';
@@ -690,6 +896,10 @@ network = new MatchClient(
     connectionStatus.textContent = message;
     roomConnectionStatus.textContent = message;
     roomConnectionStatus.style.color = '#fca5a5';
+  },
+  () => {
+    clearPlayerRigs();
+    latestRoom = null;
   }
 );
 
@@ -783,72 +993,125 @@ function updateHideOverlay(spot: HidingSpot | null): void {
   }
 }
 
-function drawTrackerRadar(
+function drawSquadRadar(
   viewerX: number,
   viewerY: number,
   viewerZ: number,
   viewerYaw: number,
+  isTracker: boolean,
   ghostPos: THREE.Vector3 | null,
+  teammates: Array<{ x: number; y: number; z: number; name: string; status: string }>,
+  remains: DeathRemains[],
   range: number,
   timeSec: number
 ): void {
+  const S = 156;
+  const C = S / 2;
+  const maxR = C - 8;
   const c = radarCtx;
-  c.clearRect(0, 0, 128, 128);
-  c.strokeStyle = 'rgba(94,234,212,0.28)';
+  c.clearRect(0, 0, S, S);
+
+  // Subtle concentric distance rings
+  c.strokeStyle = 'rgba(94,234,212,0.22)';
   c.lineWidth = 1;
-  for (const r of [22, 42, 60]) {
+  for (const r of [24, 48, maxR]) {
     c.beginPath();
-    c.arc(64, 64, r, 0, Math.PI * 2);
+    c.arc(C, C, r, 0, Math.PI * 2);
     c.stroke();
   }
   c.beginPath();
-  c.moveTo(64, 4); c.lineTo(64, 124);
-  c.moveTo(4, 64); c.lineTo(124, 64);
+  c.moveTo(C, 6); c.lineTo(C, S - 6);
+  c.moveTo(6, C); c.lineTo(S - 6, C);
   c.stroke();
 
   // Sweep line
-  const ang = timeSec * 2.4;
-  c.strokeStyle = 'rgba(94,234,212,0.55)';
+  const ang = timeSec * 2.2;
+  c.strokeStyle = 'rgba(94,234,212,0.42)';
   c.beginPath();
-  c.moveTo(64, 64);
-  c.lineTo(64 + Math.cos(ang) * 60, 64 + Math.sin(ang) * 60);
+  c.moveTo(C, C);
+  c.lineTo(C + Math.cos(ang) * maxR, C + Math.sin(ang) * maxR);
   c.stroke();
 
-  // Player dot center
-  c.fillStyle = '#5eead4';
-  c.beginPath();
-  c.arc(64, 64, 3.5, 0, Math.PI * 2);
-  c.fill();
-
-  if (!ghostPos) return;
-  const dist = Math.hypot(ghostPos.x - viewerX, ghostPos.y - viewerY, ghostPos.z - viewerZ);
-  if (dist > range) return;
-
-  // Relative bearing to player facing direction
-  const dx = ghostPos.x - viewerX;
-  const dz = ghostPos.z - viewerZ;
   const cosY = Math.cos(viewerYaw);
   const sinY = Math.sin(viewerYaw);
-  const localRight = dx * cosY - dz * sinY;
-  const localFwd = -dx * sinY - dz * cosY;
-  const scale = 58 / range;
-  const rx = 64 + Math.max(-56, Math.min(56, localRight * scale));
-  const ry = 64 - Math.max(-56, Math.min(56, localFwd * scale));
+  const scale = (maxR - 4) / range;
+  const toRadar = (wx: number, wz: number) => {
+    const dx = wx - viewerX;
+    const dz = wz - viewerZ;
+    const lr = dx * cosY - dz * sinY;
+    const lf = -dx * sinY - dz * cosY;
+    const d = Math.hypot(lr, lf);
+    const clamped = Math.min(maxR - 6, d * scale);
+    const k = d > 1e-4 ? clamped / d : 0;
+    return { x: C + lr * k, y: C - lf * k, outOfRange: d * scale > maxR - 6, dist: d };
+  };
 
-  const pulse = 5 + Math.sin(timeSec * 12) * 2.5;
-  c.fillStyle = 'rgba(244,63,94,0.38)';
-  c.beginPath();
-  c.arc(rx, ry, pulse + 3, 0, Math.PI * 2);
-  c.fill();
-  c.fillStyle = '#f43f5e';
-  c.beginPath();
-  c.arc(rx, ry, 4.5, 0, Math.PI * 2);
-  c.fill();
+  c.font = 'bold 9px ui-monospace, monospace';
+  c.textAlign = 'center';
 
-  if (dist < 11 && timeSec - lastRadarPingAt > 1.35) {
-    lastRadarPingAt = timeSec;
-    horrorAudio.playRadarPing();
+  // Fallen teammates' remains as faint crimson X markers
+  c.strokeStyle = 'rgba(220,38,38,0.68)';
+  c.lineWidth = 1.6;
+  for (const rem of remains) {
+    const pt = toRadar(rem.x, rem.z);
+    c.beginPath();
+    c.moveTo(pt.x - 3.5, pt.y - 3.5); c.lineTo(pt.x + 3.5, pt.y + 3.5);
+    c.moveTo(pt.x + 3.5, pt.y - 3.5); c.lineTo(pt.x - 3.5, pt.y + 3.5);
+    c.stroke();
   }
+
+  // Living teammates with floor indicator (F0-F4)
+  for (const tm of teammates) {
+    if (tm.status !== 'ALIVE' && tm.status !== 'HIDDEN') continue;
+    const pt = toRadar(tm.x, tm.z);
+    const fl = getFloorFromY(tm.y);
+    c.fillStyle = tm.status === 'HIDDEN' ? '#93c5fd' : '#34d399';
+    c.beginPath();
+    c.arc(pt.x, pt.y, 3.6, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#e2e8f0';
+    c.fillText(`F${fl}`, pt.x, pt.y - 6);
+  }
+
+  // Ghost marker:
+  // - Tracker: ALWAYS-ON live red marker (clamped to rim with arrow pulse if outside range)
+  // - Other Survivors: nearby proximity ping within 16m
+  if (ghostPos) {
+    const dist3d = Math.hypot(ghostPos.x - viewerX, ghostPos.y - viewerY, ghostPos.z - viewerZ);
+    const showGhost = isTracker || dist3d <= 16.0;
+    if (showGhost) {
+      const pt = toRadar(ghostPos.x, ghostPos.z);
+      const proximity = Math.max(0.15, Math.min(1, 1 - dist3d / 24));
+      const pulse = 4.5 + Math.sin(timeSec * (6 + proximity * 14)) * (1.8 + proximity * 2.2);
+      c.fillStyle = `rgba(244,63,94,${0.28 + proximity * 0.35})`;
+      c.beginPath();
+      c.arc(pt.x, pt.y, pulse + 3, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#f43f5e';
+      c.beginPath();
+      c.arc(pt.x, pt.y, 4.4, 0, Math.PI * 2);
+      c.fill();
+      if (isTracker && pt.outOfRange) {
+        c.fillStyle = '#fecdd3';
+        c.fillText(`${Math.round(dist3d)}m`, pt.x, pt.y + 11);
+      } else {
+        c.fillStyle = '#fecdd3';
+        c.fillText(`F${getFloorFromY(ghostPos.y)}`, pt.x, pt.y - 7);
+      }
+      if (dist3d < 12 && timeSec - lastRadarPingAt > 1.25) {
+        lastRadarPingAt = timeSec;
+        horrorAudio.playRadarPing();
+      }
+    }
+  }
+
+  // Self dot + current floor tag
+  c.fillStyle = '#5eead4';
+  c.beginPath();
+  c.arc(C, C, 3.8, 0, Math.PI * 2);
+  c.fill();
+  c.fillStyle = 'rgba(153,246,228,0.85)';
+  c.fillText(`F${getFloorFromY(viewerY)}`, C, 15);
 }
 
 const FLOOR_NAMES: Record<FloorIndex, string> = {
@@ -866,7 +1129,7 @@ let lastAbilityHtml = '';
 let lastPromptText = '';
 let lastNoticeText = '';
 let lastVignetteCss = '';
-let currentFov = 74;
+let currentFov = 75;
 const viewerPosVec = new THREE.Vector3();
 
 function animate(now: number): void {
@@ -889,7 +1152,7 @@ function animate(now: number): void {
   }
 
   if (document.pointerLockElement !== renderer.domElement) {
-    const turn = ((keys.has('KeyJ') ? 1 : 0) - (keys.has('KeyL') ? 1 : 0)) * 2.2 * dt;
+    const turn = ((keys.has('ArrowLeft') || keys.has('KeyJ') ? 1 : 0) - (keys.has('ArrowRight') || keys.has('KeyL') ? 1 : 0)) * 2.2 * dt;
     if (getCurrentHiddenSpot()) hiddenYawOffset = Math.max(-0.42, Math.min(0.42, hiddenYawOffset + turn));
     else yaw += turn;
   }
@@ -904,7 +1167,7 @@ function animate(now: number): void {
   const rightX = Math.cos(yaw);
   const rightZ = -Math.sin(yaw);
   const fInput = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-  const rInput = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+  const rInput = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
   let moveX = fInput * forwardX + rInput * rightX;
   let moveZ = fInput * forwardZ + rInput * rightZ;
   const moveLen = Math.hypot(moveX, moveZ);
@@ -918,7 +1181,8 @@ function animate(now: number): void {
   const occupiedSpots = new Set<string>();
   let flashlightEnabled = true;
   let viewerX = 0, viewerY = 0, viewerZ = 0, viewerMoving = false;
-  let chaseTarget: { x: number; y: number; z: number; yaw: number } | null = null;
+  let viewerYaw = yaw;
+  let viewerPitch = pitch;
   let isFrozen = false, isHypnotized = false, isInvisible = false, isWallPhasing = false;
   let viewerHasKey = false;
   let distToGhost = 999;
@@ -964,8 +1228,8 @@ function animate(now: number): void {
       matchBanner.style.display = 'none';
     }
 
-    // Play any new spatial Lure sound events
-    for (const ev of latestRoom.events as WorldEvent[]) {
+    // Play any new spatial Lure sound & blood burst events
+    for (const ev of (latestRoom.events ?? []) as WorldEvent[]) {
       if (ev.kind === 'lure_sound' && !playedLureIds.has(ev.id)) {
         playedLureIds.add(ev.id);
         if (me && me.role === 'survivor') {
@@ -976,9 +1240,16 @@ function animate(now: number): void {
           const vol = Math.max(0, 1 - dist / 24);
           horrorAudio.playSpatialLure(ev.sound, pan, vol);
         }
+      } else if (ev.kind === 'blood_burst' && !seenBloodIds.has(ev.id)) {
+        seenBloodIds.add(ev.id);
+        spawnBloodBurst(ev.x, ev.y, ev.z, ev.lethal);
       }
     }
 
+    // Sync persistent fallen corpses & expanding glossy crimson blood pools
+    syncRemains(latestRoom.remains ?? [], serverTime);
+
+    // Single authoritative rig map driven solely by room.players
     const seen = new Set<string>();
     for (const p of latestRoom.players) {
       if (latestRoom.phase === 'LOBBY' || !p.role) continue;
@@ -988,50 +1259,50 @@ function animate(now: number): void {
         ghostAntiGravNow = p.antiGravActive;
       }
       if (p.status === 'HIDDEN' && p.hiddenSpotId) occupiedSpots.add(p.hiddenSpotId);
-      if (p.id === network.playerId) continue;
 
       const sCls = p.survivorClass ?? 'warden';
       const gId = p.ghostId ?? 'nun_phantom';
       const rigKey = p.role === 'ghost' ? `ghost_${gId}` : `surv_${sCls}`;
-      let entry = remoteRigs.get(p.id);
+      let entry = playerRigs.get(p.id);
       if (!entry || entry.key !== rigKey) {
-        if (entry) scene.remove(entry.rig.group);
-        const rig =
-          p.role === 'ghost'
-            ? gId === 'wraith'
-              ? createGhostRig()
-              : gId === 'plush_doll'
-                ? createPlushGhostRig()
-                : createNunGhostRig()
-            : sCls === 'medic'
-              ? createMedicAngelRig()
-              : sCls === 'tracker'
-                ? createTrackerPirateRig()
-                : sCls === 'veil'
-                  ? createVeilShinobiRig()
-                  : createWardenRoboCatRig();
+        if (entry) disposeRigEntry(entry.rig);
+        const rig = p.role === 'ghost' ? createRigForGhostId(gId) : createRigForSurvivorClass(sCls);
         scene.add(rig.group);
         entry = { rig, role: p.role, key: rigKey };
-        remoteRigs.set(p.id, entry);
+        playerRigs.set(p.id, entry);
       }
+
+      // Always hide local player's own standing rig and any DEAD/HIDDEN/ESCAPED players' standing rigs
+      // (DEAD players render solely via syncRemains() as fallen corpses + blood pools through END_SCREEN!)
+      const isLocal = p.id === network.playerId;
+      const isHiddenByVeil = p.role === 'survivor' && p.invisibleUntil > serverTime && me?.role === 'ghost';
+
       entry.rig.group.position.lerp(new THREE.Vector3(p.x, p.y, p.z), 0.35);
-      entry.rig.group.rotation.y = THREE.MathUtils.lerp(entry.rig.group.rotation.y, p.yaw, 0.35);
       entry.rig.group.rotation.y = lerpAngle(entry.rig.group.rotation.y, yawToModelRotationY(p.yaw), 0.35);
       entry.rig.group.scale.set(1, 1, 1);
-      // Hide HIDDEN, DEAD, ESCAPED, and Veil-INVISIBLE survivors from Ghost!
-      const isHiddenByVeil = p.role === 'survivor' && p.invisibleUntil > serverTime && me?.role === 'ghost';
       entry.rig.group.visible =
-        latestRoom.phase !== 'IN_MATCH' || (p.status === 'ALIVE' && !isHiddenByVeil);
+        !isLocal &&
+        p.status === 'ALIVE' &&
+        (latestRoom.phase !== 'IN_MATCH' || !isHiddenByVeil);
+
       const isHealPulseOn = latestRoom.healPulseUntil > serverTime;
-      const isHealedTarget = isHealPulseOn && latestRoom.lastHealedIds.includes(p.id);
-      updateHealedAuraFor(p.id, isHealedTarget && p.role === 'survivor' && p.status === 'ALIVE', p.x, p.y, p.z, timeSec);
+      const isHealedTarget = isHealPulseOn && (latestRoom.lastHealedIds ?? []).includes(p.id);
+      updateHealedAuraFor(
+        p.id,
+        !isLocal && isHealedTarget && p.role === 'survivor' && p.status === 'ALIVE',
+        p.x,
+        p.y,
+        p.z,
+        timeSec
+      );
+
       if (p.role === 'ghost' && me?.role === 'survivor') {
         const gDist = Math.hypot(p.x - me.x, p.z - me.z);
         const toGX = (p.x - me.x) / Math.max(0.01, gDist);
         const toGZ = (p.z - me.z) / Math.max(0.01, gDist);
         const dot = toGX * (-Math.sin(yaw)) + toGZ * (-Math.cos(yaw));
         const flashHit = Boolean(me.flashlightOn && gDist < 20 && dot > 0.88);
-        entry.rig.updateAnimation(0, timeSec, { targetPos: survivor.position, flashlightHit: flashHit });
+        entry.rig.updateAnimation(0, timeSec, { flashlightHit: flashHit });
       } else {
         const ghostFrozenNow = Boolean(latestRoom.players.some((g) => g.role === 'ghost' && g.frozenUntil > serverTime));
         entry.rig.updateAnimation(0, timeSec, {
@@ -1043,10 +1314,10 @@ function animate(now: number): void {
         });
       }
     }
-    for (const [id, entry] of remoteRigs) {
+    for (const [id, entry] of playerRigs) {
       if (!seen.has(id)) {
-        scene.remove(entry.rig.group);
-        remoteRigs.delete(id);
+        disposeRigEntry(entry.rig);
+        playerRigs.delete(id);
         updateHealedAuraFor(id, false, 0, 0, 0, timeSec);
       }
     }
@@ -1068,8 +1339,9 @@ function animate(now: number): void {
       horrorAudio.playLockerSfx(isNowHidden);
     }
 
-    const mustSendNow = queuedAbility !== null || queuedInteract || queuedFire;
-    if (mustSendNow || now - lastNetSend >= 45) {
+    const isLocalDead = me.status === 'DEAD';
+    const mustSendNow = !isLocalDead && (queuedAbility !== null || queuedInteract || queuedFire);
+    if (!isLocalDead && (mustSendNow || now - lastNetSend >= 45)) {
       lastNetSend = now;
       network.sendInput({
         moveX: me.status === 'HIDDEN' ? 0 : moveX,
@@ -1085,10 +1357,11 @@ function animate(now: number): void {
       queuedAbility = null;
       queuedInteract = false;
       queuedFire = false;
+    } else if (isLocalDead) {
+      queuedAbility = null;
+      queuedInteract = false;
+      queuedFire = false;
     }
-
-    survivor.visible = false;
-    ghost.visible = false;
 
     isFrozen = me.role === 'ghost' && me.frozenUntil > serverTime;
     isHypnotized = me.role === 'survivor' && me.hypnotizedUntil > serverTime;
@@ -1096,56 +1369,96 @@ function animate(now: number): void {
     isWallPhasing = me.role === 'ghost' && me.wallPhaseUntil > serverTime;
     viewerHasKey = me.hasKey;
 
-    if (me.status === 'DEAD') {
-      // Spectator camera follows alive teammates!
-      // Spectator backside chase camera follows alive teammates!
-      const alive = latestRoom!.players.filter((p) => p.role === 'survivor' && (p.status === 'ALIVE' || p.status === 'HIDDEN'));
-      const target = alive.length ? alive[spectatorIndex % alive.length] : null;
-      if (target) {
-        viewerX = target.x; viewerY = target.y; viewerZ = target.z;
-        chaseTarget = { x: target.x, y: target.y, z: target.z, yaw: target.yaw };
+    if (isLocalDead) {
+      // Anchor dead player's camera strictly at their exact death coordinates (never teleport!)
+      if (!deathAnchor) {
+        const myRem = (latestRoom?.remains ?? []).find((rem) => rem.playerId === me.id);
+        const fx = myRem ? myRem.x : me.x;
+        const fz = myRem ? myRem.z : me.z;
+        const fFloorY = myRem ? myRem.floorY : me.y;
+        const fYaw = myRem ? myRem.yaw : me.yaw;
+        deathAnchor = { x: fx, floorY: fFloorY, z: fz, yaw: fYaw };
+        // Slight downward tilt so victim sees their fallen corpse & expanding blood pool below
+        pitch = -0.52;
+      }
+      viewerX = deathAnchor.x;
+      viewerY = deathAnchor.floorY;
+      viewerZ = deathAnchor.z;
+      viewerYaw = yaw;
+      viewerPitch = pitch;
+      viewerMoving = false;
+      flashlightEnabled = false;
+
+      const survs = (latestRoom?.players ?? []).filter((p) => p.role === 'survivor');
+      const living = survs.filter((p) => p.status === 'ALIVE' || p.status === 'HIDDEN');
+      const livingList = living.length
+        ? living.map((p) => `${p.name} (${Math.round(p.hp)} HP${p.status === 'HIDDEN' ? ' • HIDDEN' : ''})`).join(', ')
+        : 'None';
+      const nextDeathBanner =
+        `YOU WERE KILLED — Spectating from your death spot\n` +
+        `Living Teammates (${living.length}/${survs.length}): ${livingList}`;
+      if (nextDeathBanner !== lastDeathBannerText) {
+        lastDeathBannerText = nextDeathBanner;
+        deathBanner.style.display = 'block';
+        deathBanner.textContent = nextDeathBanner;
+        deathBanner.style.whiteSpace = 'pre-line';
       }
     } else {
-      const smoothPos = me.role === 'survivor' ? survivor.position : ghost.position;
-      smoothPos.lerp(new THREE.Vector3(me.x, me.y, me.z), 0.42);
-      viewerX = smoothPos.x; viewerY = smoothPos.y; viewerZ = smoothPos.z;
-      if (thirdPersonChase && me.status === 'ALIVE') {
-        chaseTarget = { x: viewerX, y: viewerY, z: viewerZ, yaw };
-        const localObj = me.role === 'survivor' ? survivor : ghost;
-        const localRig = me.role === 'survivor' ? survivorRig : ghostRig;
-        localObj.visible = true;
-        localObj.rotation.y = yawToModelRotationY(yaw);
-        localObj.scale.set(1, 1, 1);
-        localRig.updateAnimation(moveLen > 0.05 ? (me.role === 'ghost' ? GHOST_BASE_SPEED : SURVIVOR_BASE_SPEED) : 0, timeSec, {
-          healActive: me.survivorClass === 'medic' && Boolean(latestRoom && latestRoom.healPulseUntil > serverTime),
-          invisibleActive: me.survivorClass === 'veil' && me.invisibleUntil > serverTime,
-        });
+      deathAnchor = null;
+      if (lastDeathBannerText) {
+        lastDeathBannerText = '';
+        deathBanner.style.display = 'none';
       }
+      const targetPos = new THREE.Vector3(me.x, me.y, me.z);
+      if (!localSmoothInitialized || localSmoothPos.distanceTo(targetPos) > 2.5) {
+        localSmoothPos.copy(targetPos);
+        localSmoothInitialized = true;
+      } else {
+        localSmoothPos.lerp(targetPos, 0.42);
+      }
+      viewerX = localSmoothPos.x; viewerY = localSmoothPos.y; viewerZ = localSmoothPos.z;
+      viewerYaw = yaw;
+      viewerPitch = pitch;
+      viewerMoving = me.status === 'ALIVE' && !isFrozen && moveLen > 0.05;
+      flashlightEnabled = me.role === 'survivor' && me.flashlightOn && !isInvisible;
     }
 
-    viewerMoving = me.status === 'ALIVE' && !isFrozen && moveLen > 0.05;
-    flashlightEnabled = me.role === 'survivor' && me.flashlightOn && !isInvisible;
     distToGhost = ghostWorldPos
       ? Math.hypot(viewerX - ghostWorldPos.x, viewerY - ghostWorldPos.y, viewerZ - ghostWorldPos.z)
       : 999;
 
     // Update HP & Key bar for Survivors
     if (me.role === 'survivor') {
+      const maxHp = me.maxHp || 100;
       hpWrap.style.display = 'flex';
-      hpLabel.textContent = me.status === 'DEAD' ? 'DEAD (SPECTATING)' : `HP ${Math.round(me.hp)}/100`;
-      hpFill.style.width = `${Math.max(0, Math.min(100, me.hp))}%`;
-      hpFill.style.background = me.hp > 60 ? '#10b981' : me.hp > 30 ? '#f59e0b' : '#ef4444';
+      hpLabel.textContent = me.status === 'DEAD' ? 'DEAD (SPECTATING)' : `HP ${Math.round(me.hp)}/${maxHp}`;
+      hpFill.style.width = `${Math.max(0, Math.min(100, (me.hp / maxHp) * 100))}%`;
+      hpFill.style.background = me.hp > 60 ? '#10b981' : me.hp >= 50 ? '#f59e0b' : '#ef4444';
       keyBadge.textContent = me.hasKey ? 'KEY: HELD' : 'KEY: —';
       keyBadge.style.color = me.hasKey ? '#fbbf24' : '#64748b';
     } else {
       hpWrap.style.display = 'none';
     }
 
-    // Tracker Mini-Map Radar
-    if (me.role === 'survivor' && me.survivorClass === 'tracker' && me.status !== 'DEAD') {
+    // Survivor-Only Squad Mini-Map / Floor Radar (Ghost NEVER receives a map!)
+    if (me.role === 'survivor' && latestRoom) {
       radarCanvas.style.display = 'block';
-      const range = me.radarPulseUntil > serverTime ? 28.0 : 16.0;
-      drawTrackerRadar(viewerX, viewerY, viewerZ, yaw, ghostWorldPos, range, timeSec);
+      const isTracker = me.survivorClass === 'tracker';
+      const teammates = latestRoom.players
+        .filter((p) => p.role === 'survivor' && p.id !== me.id)
+        .map((p) => ({ x: p.x, y: p.y, z: p.z, name: p.name, status: p.status }));
+      drawSquadRadar(
+        viewerX,
+        viewerY,
+        viewerZ,
+        viewerYaw,
+        isTracker,
+        ghostWorldPos,
+        teammates,
+        latestRoom.remains ?? [],
+        isTracker ? 22.0 : 20.0,
+        timeSec
+      );
     } else {
       radarCanvas.style.display = 'none';
     }
@@ -1295,21 +1608,16 @@ function animate(now: number): void {
       queuedAbility = null;
     }
 
-    // Ghost primary weapon projectile fire in Solo!
+    // Ghost close-range knife swing in Solo (1.1s cooldown, 25 HP hit burst!)
     if (queuedFire) {
       queuedFire = false;
       if (activeRole === 'ghost' && soloWeaponCd <= 0) {
-        soloWeaponCd = 1.8;
-        const cp = Math.cos(pitch);
-        const lx = -Math.sin(yaw) * cp, ly = Math.sin(pitch), lz = -Math.cos(yaw) * cp;
-        soloProjectiles.push({
-          id: `p_${soloClock}`,
-          x: gState.x + lx * 0.65,
-          y: gState.y + GHOST_EYE_HEIGHT + ly * 0.5 - 0.12,
-          z: gState.z + lz * 0.65,
-          vx: lx * 34, vy: ly * 34, vz: lz * 34,
-          traveled: 0,
-        });
+        soloWeaponCd = 1.1;
+        const dist = Math.hypot(sState.x - gState.x, sState.y - gState.y, sState.z - gState.z);
+        if (dist <= 2.6) {
+          spawnBloodBurst(sState.x, sState.y + 1.15, sState.z, false);
+          pushSoloNotice('Knife hit! (-25 HP)', 1.2);
+        }
       }
     }
 
@@ -1339,15 +1647,20 @@ function animate(now: number): void {
       }
       stepCharacterPhysics(sState, smx, 0, smz, sSpd, SURVIVOR_RADIUS, dt, false, localOpenDoors);
     }
-    survivor.position.set(sState.x, sState.y, sState.z);
+    ensureSoloRigs();
+    const sRig = soloSurvivorRig!;
+    const gRig = soloGhostRig!;
+    const sObj = sRig.group;
+    const gObj = gRig.group;
+    sObj.position.set(sState.x, sState.y, sState.z);
     if (activeRole === 'survivor') {
       soloSurvivorYaw = yaw;
     } else if (soloHypnoUntil > soloClock) {
       const dx = gState.x - sState.x, dz = gState.z - sState.z;
       if (Math.hypot(dx, dz) > 0.05) soloSurvivorYaw = Math.atan2(-dx, -dz);
     }
-    survivor.rotation.y = yawToModelRotationY(soloSurvivorYaw);
-    survivor.scale.set(1, 1, 1);
+    sObj.rotation.y = yawToModelRotationY(soloSurvivorYaw);
+    sObj.scale.set(1, 1, 1);
     if (localHiddenSpotId) occupiedSpots.add(localHiddenSpotId);
 
     isWallPhasing = activeRole === 'ghost' && soloWallPhaseUntil > soloClock;
@@ -1363,11 +1676,10 @@ function animate(now: number): void {
       localOpenDoors,
       isWallPhasing
     );
-    ghost.position.set(gState.x, gState.y, gState.z);
-    if (activeRole === 'ghost' && moveLen > 0.05) ghost.rotation.y = Math.atan2(moveX, moveZ);
+    gObj.position.set(gState.x, gState.y, gState.z);
     if (activeRole === 'ghost') soloGhostYaw = yaw;
-    ghost.rotation.y = yawToModelRotationY(soloGhostYaw);
-    ghost.scale.set(1, 1, 1);
+    gObj.rotation.y = yawToModelRotationY(soloGhostYaw);
+    gObj.scale.set(1, 1, 1);
     const soloFlashHit =
       activeRole === 'survivor' &&
       !localHiddenSpotId &&
@@ -1375,19 +1687,18 @@ function animate(now: number): void {
       ((gState.x - sState.x) * forwardX + (gState.z - sState.z) * forwardZ) /
         Math.max(0.01, Math.hypot(gState.x - sState.x, gState.z - sState.z)) >
         0.88;
-    ghostRig.updateAnimation(
+    gRig.updateAnimation(
       activeRole === 'ghost' ? moveLen * GHOST_BASE_SPEED : 0,
       timeSec,
-      activeRole === 'survivor' ? survivor.position : null,
-      soloFlashHit
+      { flashlightHit: soloFlashHit }
     );
     const soloHealOn = soloHealPulseUntil > soloClock;
     updateHealedAuraFor('solo_medic', soloHealOn && activeRole !== 'survivor', sState.x, sState.y, sState.z, timeSec);
-    survivorRig.updateAnimation(
+    sRig.updateAnimation(
       activeRole === 'survivor' && !localHiddenSpotId ? moveLen * SURVIVOR_BASE_SPEED : 0,
       timeSec,
       {
-        targetPos: soloSurvivorRigKind === 'tracker' ? ghost.position : null,
+        targetPos: soloSurvivorRigKind === 'tracker' ? gObj.position : null,
         healActive: soloSurvivorRigKind === 'medic' && soloHealOn,
         radarActive: soloSurvivorRigKind === 'tracker' && soloSurvRadarPulseUntil > soloClock,
         invisibleActive: soloSurvivorRigKind === 'veil' && soloHealOn,
@@ -1395,23 +1706,21 @@ function animate(now: number): void {
       }
     );
 
-    survivor.visible = activeRole !== 'survivor' && !localHiddenSpotId;
-    ghost.visible = activeRole === 'survivor';
-    survivor.visible = !localHiddenSpotId && (activeRole !== 'survivor' || thirdPersonChase);
-    ghost.visible = activeRole === 'survivor' || thirdPersonChase;
-    ghostWorldPos = ghost.position;
+    // Strictly hide the local player's own rig in first-person
+    sObj.visible = !localHiddenSpotId && activeRole !== 'survivor';
+    gObj.visible = activeRole === 'survivor';
+    ghostWorldPos = gObj.position;
     ghostAntiGravNow = antiGravTimer > 0;
     viewerHasKey = soloHasKey;
 
     viewerX = activeRole === 'survivor' ? sState.x : gState.x;
     viewerY = activeRole === 'survivor' ? sState.y : gState.y;
     viewerZ = activeRole === 'survivor' ? sState.z : gState.z;
-    if (thirdPersonChase && !localHiddenSpotId) {
-      chaseTarget = { x: viewerX, y: viewerY, z: viewerZ, yaw };
-    }
+    viewerYaw = yaw;
+    viewerPitch = pitch;
     viewerMoving = moveLen > 0.05;
     flashlightEnabled = activeRole === 'survivor' && !localHiddenSpotId;
-    distToGhost = survivor.position.distanceTo(ghost.position);
+    distToGhost = sObj.position.distanceTo(gObj.position);
 
     if (activeRole === 'survivor') {
       hpWrap.style.display = 'flex';
@@ -1421,7 +1730,18 @@ function animate(now: number): void {
       keyBadge.textContent = soloHasKey ? 'KEY: HELD' : 'KEY: —';
       keyBadge.style.color = soloHasKey ? '#fbbf24' : '#64748b';
       radarCanvas.style.display = 'block';
-      drawTrackerRadar(viewerX, viewerY, viewerZ, yaw, ghostWorldPos, soloSurvRadarPulseUntil > soloClock ? 28 : 16, timeSec);
+      drawSquadRadar(
+        viewerX,
+        viewerY,
+        viewerZ,
+        yaw,
+        soloSurvivorRigKind === 'tracker',
+        ghostWorldPos,
+        [],
+        [],
+        22.0,
+        timeSec
+      );
     } else {
       hpWrap.style.display = 'none';
       radarCanvas.style.display = 'none';
@@ -1440,15 +1760,16 @@ function animate(now: number): void {
     );
   }
 
+  // Step blood-spatter burst particles
+  updateBloodBursts(dt);
+
   // Update arena doors, lights, cobwebs, wisps, hiding spots
   const activeOpenDoors = online ? remoteOpenDoors : localOpenDoors;
   viewerPosVec.set(viewerX, viewerY, viewerZ);
   arena.update(dt, timeSec, viewerPosVec, ghostWorldPos, ghostAntiGravNow, openedSpotId, occupiedSpots, activeOpenDoors, role === 'ghost');
 
-  // Ghost weapon viewmodel + reticle
+  // Ghost weapon viewmodel + reticle (strictly first-person, parented to camera)
   const showGhostWeapon = role === 'ghost' && (!online || me?.status !== 'DEAD');
-  // Ghost weapon viewmodel + reticle (only in first-person)
-  const showGhostWeapon = role === 'ghost' && !chaseTarget && (!online || me?.status !== 'DEAD');
   weaponGroup.visible = showGhostWeapon;
   reticle.style.display = showGhostWeapon && document.pointerLockElement === renderer.domElement ? 'block' : 'none';
   if (showGhostWeapon) {
@@ -1458,90 +1779,69 @@ function animate(now: number): void {
     weaponGroup.rotation.set(swing * 0.55, swing * 0.22, 0);
   }
 
-  // Camera & Hiding Slats
-  // Camera & Hiding Slats (single forward/yaw convention + stair slope pitch + backside chase view)
+  // True Human First-Person Eye Camera (camera.rotation.order = 'YXZ', zero lookAt/chase overrides!)
   const activeSpot = getCurrentHiddenSpot();
   updateHideOverlay(activeSpot);
-  const cosPitch = Math.cos(pitch);
   const floatingNow = role === 'ghost' && ghostAntiGravNow;
+  const vFwdX = -Math.sin(viewerYaw);
+  const vFwdZ = -Math.cos(viewerYaw);
   const targetStairPitch =
     !activeSpot && !floatingNow
-      ? getStairSlopePitch(viewerX, viewerY, viewerZ, forwardX, forwardZ)
+      ? getStairSlopePitch(viewerX, viewerY, viewerZ, vFwdX, vFwdZ)
       : 0;
   smoothedStairPitch = THREE.MathUtils.lerp(smoothedStairPitch, targetStairPitch, Math.min(1, dt * 7.5));
-  const effectivePitch = THREE.MathUtils.clamp(pitch + smoothedStairPitch, -1.25, 1.25);
-  const cosPitch = Math.cos(effectivePitch);
-  const lookX = -Math.sin(yaw) * cosPitch;
-  const lookY = Math.sin(effectivePitch);
-  const lookZ = -Math.cos(yaw) * cosPitch;
+  const effectivePitch = THREE.MathUtils.clamp(viewerPitch + smoothedStairPitch, -1.25, 1.25);
 
   if (activeSpot) {
     const viewYaw = activeSpot.yaw + hiddenYawOffset;
-    const fx = -Math.sin(viewYaw), fz = -Math.cos(viewYaw);
     if (currentFov !== 58) { currentFov = 58; camera.fov = 58; camera.updateProjectionMatrix(); }
-    camera.position.set(activeSpot.insideX, activeSpot.insideY + (activeSpot.type === 'under_bed' ? 0.56 : 1.54), activeSpot.insideZ);
-    camera.lookAt(camera.position.x + fx * Math.cos(pitch) * 10, camera.position.y + Math.sin(pitch) * 10, camera.position.z + fz * Math.cos(pitch) * 10);
+    camera.position.set(
+      activeSpot.insideX,
+      activeSpot.insideY + (activeSpot.type === 'under_bed' ? 0.56 : 1.54),
+      activeSpot.insideZ
+    );
+    camera.rotation.set(THREE.MathUtils.clamp(viewerPitch, -0.28, 0.28), viewYaw, 0, 'YXZ');
     flashlight.intensity = 10;
-    flashlight.position.copy(camera.position);
-    flashlight.target.position.set(camera.position.x + fx * 6, camera.position.y - 0.5, camera.position.z + fz * 6);
     playerGlow.intensity = 0.8;
+  } else if (online && me?.status === 'DEAD' && deathAnchor) {
+    // Grounded death-spot spectate view hovering just above victim's fallen body (mouse-look free!)
+    if (currentFov !== 75) { currentFov = 75; camera.fov = 75; camera.updateProjectionMatrix(); }
+    const backX = Math.sin(deathAnchor.yaw) * 0.45;
+    const backZ = Math.cos(deathAnchor.yaw) * 0.45;
+    camera.position.set(deathAnchor.x + backX, deathAnchor.floorY + 1.15, deathAnchor.z + backZ);
+    camera.rotation.set(THREE.MathUtils.clamp(viewerPitch, -1.25, 1.25), viewerYaw, 0, 'YXZ');
+    flashlight.intensity = 0;
+    ambient.color.setHex(0x3a2428);
+    ambient.intensity = 0.48;
+    hemi.color.setHex(0x886268);
+    hemi.groundColor.setHex(0x1a080c);
+    hemi.intensity = 0.6;
+    ghostFog.color.setHex(0x14080a);
+    ghostFog.density = 0.032;
+    renderer.toneMappingExposure = 1.12;
+    playerGlow.color.setHex(0xef9a9a);
+    playerGlow.position.set(deathAnchor.x, deathAnchor.floorY + 1.4, deathAnchor.z);
+    playerGlow.intensity = 6.5;
+    playerGlow.distance = 8;
+    playerGlow.decay = 1.5;
   } else {
     const eyeH = role === 'survivor' ? SURVIVOR_EYE_HEIGHT : GHOST_EYE_HEIGHT;
-    const floatingNow = role === 'ghost' && ghostAntiGravNow;
-    const bob = viewerMoving ? Math.sin(now * 0.013) * 0.055 : 0;
-    const bob = floatingNow
-      ? Math.sin(timeSec * 3.2) * 0.055
-      : viewerMoving
-        ? Math.sin(now * 0.013) * 0.055
-        : 0;
-    const targetFov = floatingNow ? 82 : 74;
-    if (currentFov !== targetFov) { currentFov = targetFov; camera.fov = targetFov; camera.updateProjectionMatrix(); }
-    camera.position.set(viewerX, viewerY + eyeH + bob, viewerZ);
-    camera.lookAt(camera.position.x - Math.sin(yaw) * cosPitch * 10, camera.position.y + Math.sin(pitch) * 10, camera.position.z - Math.cos(yaw) * cosPitch * 10);
-
-    if (chaseTarget) {
-      // Backside over-shoulder / spectator / Anti-Gravity chase camera clamped against walls & ceilings
-      const tFx = -Math.sin(chaseTarget.yaw);
-      const tFz = -Math.cos(chaseTarget.yaw);
-      const anchorX = chaseTarget.x;
-      const anchorY = chaseTarget.y + 1.48 + (floatingNow ? bob * 0.5 : 0);
-      const anchorZ = chaseTarget.z;
-      const followDist = 3.2;
-      const followUp = 0.72 + (effectivePitch < 0 ? -effectivePitch * 0.55 : 0);
-      const rawDirX = -tFx * followDist;
-      const rawDirY = followUp;
-      const rawDirZ = -tFz * followDist;
-      const totalDist = Math.hypot(rawDirX, rawDirY, rawDirZ);
-      const hit = raycastSolid(
-        anchorX,
-        anchorY,
-        anchorZ,
-        rawDirX / totalDist,
-        rawDirY / totalDist,
-        rawDirZ / totalDist,
-        totalDist,
-        activeOpenDoors
-      );
-      const dx = hit.x - anchorX;
-      const dy = hit.y - anchorY;
-      const dz = hit.z - anchorZ;
-      const hitDist = Math.hypot(dx, dy, dz);
-      const safeDist = Math.max(0.55, hitDist - 0.35);
-      const inv = hitDist > 1e-4 ? safeDist / hitDist : 0;
-      camera.position.set(anchorX + dx * inv, anchorY + dy * inv, anchorZ + dz * inv);
-      camera.lookAt(
-        anchorX + tFx * 2.6,
-        anchorY - 0.1 + Math.sin(effectivePitch) * 2.6,
-        anchorZ + tFz * 2.6
-      );
-    } else {
-      // Strict first-person eye camera with local rig hidden so nothing blocks the lens
-      camera.position.set(viewerX, viewerY + eyeH + bob, viewerZ);
-      camera.lookAt(camera.position.x + lookX * 10, camera.position.y + lookY * 10, camera.position.z + lookZ * 10);
+    if (viewerMoving && !floatingNow) {
+      walkBobPhase += dt * (sprint ? 12.5 : 8.8);
     }
+    const bob = floatingNow
+      ? Math.sin(timeSec * 3.0) * 0.03
+      : viewerMoving
+        ? Math.sin(walkBobPhase) * 0.04
+        : 0;
+    const targetFov = floatingNow ? 80 : 75;
+    if (currentFov !== targetFov) { currentFov = targetFov; camera.fov = targetFov; camera.updateProjectionMatrix(); }
+
+    camera.position.set(viewerX, viewerY + eyeH + bob, viewerZ);
+    camera.rotation.set(effectivePitch, viewerYaw, 0, 'YXZ');
 
     if (role === 'survivor') {
-      // Dark oppressive horror lighting for Survivors (rely on flashlight!)
+      // Dark oppressive horror lighting for Survivors (rely on camera-parented flashlight!)
       ambient.color.setHex(0x1f302e);
       ambient.intensity = 0.25;
       hemi.color.setHex(0x52736e);
@@ -1551,10 +1851,6 @@ function animate(now: number): void {
       ghostFog.density = 0.046;
       renderer.toneMappingExposure = 1.06;
 
-      flashlight.position.copy(camera.position);
-      flashlight.target.position.set(camera.position.x - Math.sin(yaw) * cosPitch * 12, camera.position.y + Math.sin(pitch) * 12, camera.position.z - Math.cos(yaw) * cosPitch * 12);
-      flashlight.position.set(viewerX, viewerY + eyeH + bob, viewerZ);
-      flashlight.target.position.set(viewerX + lookX * 12, viewerY + eyeH + bob + lookY * 12, viewerZ + lookZ * 12);
       flashlight.intensity = flashlightEnabled ? 165 + Math.sin(now * 0.031) * 12 : 0;
       playerGlow.color.setHex(0x9ec4be);
       playerGlow.position.set(viewerX, viewerY + 1.45, viewerZ);
@@ -1686,9 +1982,21 @@ function animate(now: number): void {
     const cd0 = online && me ? me.cooldowns[0] : soloSurvRadarCd;
     const u0 = online && me ? me.usesLeft[0] : -1;
     const clsName = sClass === 'tracker' ? 'RADAR' : sClass === 'medic' ? 'HEAL' : sClass === 'veil' ? 'VEIL' : 'FREEZE';
-    nextAbilityHtml =
-      card(`[E] ${clsName}`, cd0, u0, isInvisible || (sClass === 'medic' && (online ? Boolean(latestRoom && latestRoom.healPulseUntil > serverTime) : soloHealPulseUntil > soloClock)), '#2dd4bf') +
-      `<div style="padding:6px 10px;border-radius:6px;background:rgba(6,12,12,.86);border:1px solid #334155">[F] INTERACT</div>`;
+    const isActive = isInvisible || (sClass === 'medic' && (online ? Boolean(latestRoom && latestRoom.healPulseUntil > serverTime) : soloHealPulseUntil > soloClock));
+    const elig = online && me?.abilityEligibility ? me.abilityEligibility : null;
+    if (sClass === 'tracker') {
+      nextAbilityHtml =
+        `<div title="Always tracking Ghost on squad map" style="padding:6px 10px;border-radius:6px;background:rgba(6,12,12,.86);border:1px solid #2dd4bf">[PASSIVE] ${clsName} <b style="color:#2dd4bf">ALWAYS ON</b></div>` +
+        `<div style="padding:6px 10px;border-radius:6px;background:rgba(6,12,12,.86);border:1px solid #334155">[F] INTERACT</div>`;
+    } else if (elig && !elig.eligible && !isActive) {
+      nextAbilityHtml =
+        `<div title="${elig.message}" style="padding:6px 10px;border-radius:6px;background:rgba(15,10,12,.88);border:1px solid #7f1d1d;color:#cbd5e1;opacity:0.86">[E] ${clsName} <b style="color:#fca5a5">LOCKED</b> <span style="color:#94a3b8">(${elig.message})</span></div>` +
+        `<div style="padding:6px 10px;border-radius:6px;background:rgba(6,12,12,.86);border:1px solid #334155">[F] INTERACT</div>`;
+    } else {
+      nextAbilityHtml =
+        card(`[E] ${clsName}`, cd0, u0, isActive, '#2dd4bf') +
+        `<div style="padding:6px 10px;border-radius:6px;background:rgba(6,12,12,.86);border:1px solid #334155">[F] INTERACT</div>`;
+    }
   } else {
     const cd = online && me ? me.cooldowns : soloGhostCd;
     const ul = online && me ? me.usesLeft : soloGhostUses;
@@ -1698,7 +2006,7 @@ function animate(now: number): void {
       card('[3] HYPNO', cd[2], ul[2], false, '#e879f9') +
       card('[4] LURE', cd[3], -1, false, '#94a3b8') +
       card('[Q/RMB] AG', cd[4], -1, ghostAntiGravNow, '#f43f5e') +
-      card('[LMB] FIRE', online && me ? me.weaponCooldown : soloWeaponCd, -1, false, '#fb7185');
+      card('[LMB] KNIFE', online && me ? me.weaponCooldown : soloWeaponCd, -1, false, '#fb7185');
   }
   if (nextAbilityHtml !== lastAbilityHtml) {
     lastAbilityHtml = nextAbilityHtml;

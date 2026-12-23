@@ -20,17 +20,20 @@ export class MatchClient {
   private onUpdate: (room: RoomSnapshot) => void;
   private onConnection: (state: ConnectionState, message: string) => void;
   private onError: (message: string) => void;
+  private onReset?: () => void;
 
   constructor(
     url: string,
     onUpdate: (room: RoomSnapshot) => void,
     onConnection: (state: ConnectionState, message: string) => void,
     onError: (message: string) => void,
+    onReset?: () => void,
   ) {
     this.url = normalizeWebSocketUrl(url);
     this.onUpdate = onUpdate;
     this.onConnection = onConnection;
     this.onError = onError;
+    this.onReset = onReset;
     this.connect();
   }
 
@@ -81,7 +84,14 @@ export class MatchClient {
 
   reconnect(): void {
     this.pending = [];
-    this.ws.close();
+    this.room = null;
+    this.onReset?.();
+    const oldWs = this.ws;
+    try {
+      oldWs.close();
+    } catch {
+      // ignore close errors
+    }
     this.connect();
   }
 
