@@ -429,6 +429,40 @@ function disposeRigEntry(rig: CharacterRig): void {
   rig.dispose?.();
 }
 
+function createNameplate(name: string, role: 'survivor' | 'ghost'): THREE.Sprite {
+  const safeName = name.trim().slice(0, 16) || 'Player';
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.font = '700 48px ui-monospace, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+  ctx.shadowBlur = 8;
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.82)';
+  ctx.strokeText(safeName, 256, 64);
+  ctx.fillStyle = role === 'ghost' ? '#ff3344' : '#4da6ff';
+  ctx.fillText(safeName, 256, 64);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.minFilter = THREE.LinearFilter;
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.set(2.5, 0.625, 1);
+  sprite.renderOrder = 20;
+  scene.add(sprite);
+  return sprite;
+}
+
 function ensureSoloRigs(): void {
   if (!soloSurvivorRig) {
     soloSurvivorRig = createRigForSurvivorClass(soloSurvivorRigKind);
@@ -526,7 +560,7 @@ flashlight.target.position.set(0, -0.05, -10);
 camera.add(flashlight);
 camera.add(flashlight.target);
 
-type PlayerRigEntry = { rig: CharacterRig; role: 'survivor' | 'ghost'; key: string };
+type PlayerRigEntry = { rig: CharacterRig; role: 'survivor' | 'ghost'; key: string; nameplate: THREE.Sprite };
 const playerRigs = new Map<string, PlayerRigEntry>();
 let latestRoom: RoomSnapshot | null = null;
 const localSmoothPos = new THREE.Vector3(SURVIVOR_SPAWNS[0].x, SURVIVOR_SPAWNS[0].y, SURVIVOR_SPAWNS[0].z);
@@ -535,6 +569,8 @@ let localSmoothInitialized = false;
 function clearPlayerRigs(): void {
   for (const [id, entry] of playerRigs) {
     disposeRigEntry(entry.rig);
+    entry.nameplate.material.map?.dispose();
+    entry.nameplate.material.dispose();
     updateHealedAuraFor(id, false, 0, 0, 0, 0);
   }
   playerRigs.clear();
@@ -1740,11 +1776,19 @@ function animate(now: number): void {
       const rigKey = p.role === 'ghost' ? `ghost_${gId}` : `surv_${sCls}`;
       let entry = playerRigs.get(p.id);
       if (!entry || entry.key !== rigKey) {
-        if (entry) disposeRigEntry(entry.rig);
+        if (entry) {
+          disposeRigEntry(entry.rig);
+          entry.nameplate.material.map?.dispose();
+          entry.nameplate.material.dispose();
+          scene.remove(entry.nameplate);
+        }
         const rig = p.role === 'ghost' ? createRigForGhostId(gId) : createRigForSurvivorClass(sCls);
         scene.add(rig.group);
-        entry = { rig, role: p.role, key: rigKey };
+        const nameplate = createNameplate(p.name, p.role);
+        entry = { rig, role: p.role, key: rigKey, nameplate };
         playerRigs.set(p.id, entry);
+      } else if (entry.role !== p.role) {
+        entry.role = p.role;
       }
 
       // Always hide local player's own standing rig and any DEAD/HIDDEN/ESCAPED players' standing rigs
@@ -1755,10 +1799,13 @@ function animate(now: number): void {
       entry.rig.group.position.lerp(new THREE.Vector3(p.x, p.y, p.z), 0.35);
       entry.rig.group.rotation.y = lerpAngle(entry.rig.group.rotation.y, yawToModelRotationY(p.yaw), 0.35);
       entry.rig.group.scale.set(1, 1, 1);
-      entry.rig.group.visible =
+      const nameplateVisible =
         !isLocal &&
         p.status === 'ALIVE' &&
         (latestRoom.phase !== 'IN_MATCH' || !isHiddenByVeil);
+      entry.rig.group.visible = nameplateVisible;
+      entry.nameplate.visible = nameplateVisible;
+      entry.nameplate.position.set(p.x, p.y + 2.55, p.z);
 
       const isHealPulseOn = latestRoom.healPulseUntil > serverTime;
       const isHealedTarget = isHealPulseOn && (latestRoom.lastHealedIds ?? []).includes(p.id);
@@ -1792,6 +1839,9 @@ function animate(now: number): void {
     for (const [id, entry] of playerRigs) {
       if (!seen.has(id)) {
         disposeRigEntry(entry.rig);
+        entry.nameplate.material.map?.dispose();
+        entry.nameplate.material.dispose();
+        scene.remove(entry.nameplate);
         playerRigs.delete(id);
         updateHealedAuraFor(id, false, 0, 0, 0, timeSec);
       }
