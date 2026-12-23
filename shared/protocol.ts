@@ -11,7 +11,9 @@ export interface PlayerInput {
   yaw: number;
   pitch: number;
   sprint: boolean;
-  abilitySlot: 0 | 1 | 2 | 3 | 4 | null;
+  abilitySlot: 0 | 1 | null;
+  /** Client-side selection only; the server always re-validates the target. */
+  abilityTargetId: string | null;
   fire: boolean;
   interact: boolean;
 }
@@ -87,6 +89,17 @@ export interface PlayerSnapshot {
   radarPulseUntil: number;
 }
 
+export type GhostAbilityAction = 'teleport' | 'hypnotize' | 'knife' | 'unknown';
+
+export interface AbilityFeedback {
+  actorId: string;
+  action: GhostAbilityAction;
+  accepted: boolean;
+  reason: string;
+  message: string;
+  at: number;
+}
+
 export interface KeySnapshot {
   id: string;
   label: string;
@@ -145,6 +158,7 @@ export interface RoomSnapshot {
   lastHealedIds: string[];
   notice: string | null;
   noticeUntil: number;
+  abilityFeedback: AbilityFeedback | null;
 }
 
 export type ClientMessage =

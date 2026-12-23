@@ -1,5 +1,12 @@
 import type { ClientMessage, PlayerInput, RoomSnapshot, ServerMessage } from '../../shared/protocol';
 
+export interface GhostAbilitySync {
+  teleportCharges: number;
+  teleportRechargeSeconds: number;
+  hypnotizeCharges: number;
+  hypnotizeRechargeSeconds: number;
+}
+
 type ConnectionState = 'connecting' | 'connected' | 'disconnected';
 type ReconnectDetails = { code: string | null; name: string };
 
@@ -149,4 +156,16 @@ export class MatchClient {
   startMatch(): void { this.send({ type: 'START_MATCH' }); }
   restartRoom(): void { this.send({ type: 'RESTART_ROOM' }); }
   sendInput(input: PlayerInput): void { this.send({ type: 'INPUT', input }); }
+
+  /** Read only server-authoritative rolling-window state for the local Ghost HUD. */
+  getGhostAbilitySync(): GhostAbilitySync | null {
+    const me = this.room?.players.find((player) => player.id === this.playerId);
+    if (!me || me.role !== 'ghost') return null;
+    return {
+      teleportCharges: me.usesLeft[0],
+      teleportRechargeSeconds: me.cooldowns[0],
+      hypnotizeCharges: me.usesLeft[1],
+      hypnotizeRechargeSeconds: me.cooldowns[1],
+    };
+  }
 }

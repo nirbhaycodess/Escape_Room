@@ -3,6 +3,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import crypto from 'node:crypto';
 import type {
   AbilityEligibility,
+  AbilityFeedback,
   ClientMessage,
   DeathRemains,
   EscapeDoorSnapshot,
@@ -19,8 +20,6 @@ import type {
   WorldEvent,
 } from '../../shared/protocol.js';
 import {
-  ANTIGRAV_COOLDOWN,
-  ANTIGRAV_DURATION,
   DOOR_INTERACT_RANGE,
   ESCAPE_DOOR_DEFS,
   ESCAPE_INTERACT_RANGE,
@@ -63,7 +62,9 @@ const VEIL_NEAR_RANGE = 18.0;
 const WARDEN_FREEZE_RANGE = 18.0;
 const GHOST_IDS: GhostId[] = ['plush_doll', 'nun_phantom', 'wraith'];
 const SURVIVOR_CLASSES: SurvivorClass[] = ['tracker', 'medic', 'veil', 'warden'];
-const LURE_SOUNDS: Array<'footsteps' | 'door' | 'whisper'> = ['footsteps', 'door', 'whisper'];
+const GHOST_USE_WINDOW_MS = 60_000;
+const TELEPORT_TELEGRAPH_SEC = 0.6;
+const HYPNOTIZE_DURATION_SEC = 10.0;
 
 const DEFAULT_ELIGIBILITY: AbilityEligibility = {
   eligible: false,
@@ -84,13 +85,13 @@ type Player = PlayerSnapshot & {
   vy: number;
   hit: number;
   antiGrav: number;
-  pendingAbility: 0 | 1 | 2 | 3 | 4 | null;
+  pendingAbility: 0 | 1 | null;
   pendingFire: boolean;
   pendingInteract: boolean;
-  // Rolling teleport window (max 2 uses per 60s)
-  teleportHistory: number[];
+  // Authoritative rolling windows. Entries are epoch milliseconds.
+  teleportUses: number[];
+  hypnotizeUses: number[];
   teleportTarget: { x: number; y: number; z: number } | null;
-  lureCycle: number;
 };
 
 type Room = {
@@ -113,6 +114,7 @@ type Room = {
   lastHealedIds: string[];
   notice: string | null;
   noticeUntil: number;
+  abilityFeedback: AbilityFeedback | null;
   recentGhostIds: string[];
   players: Map<string, Player>;
   deleteTimer?: ReturnType<typeof setTimeout>;
@@ -136,6 +138,7 @@ const blankInput = (): PlayerInput => ({
   pitch: 0,
   sprint: false,
   abilitySlot: null,
+  abilityTargetId: null,
   fire: false,
   interact: false,
 });
@@ -156,6 +159,42 @@ function pushNotice(r: Room, text: string, duration = 2.8) {
   r.noticeUntil = r.timeSec + duration;
 }
 
+function setAbilityFeedback(
+  r: Room,
+  actorId: string,
+  action: AbilityFeedback['action'],
+  accepted: boolean,
+  reason: string,
+  message: string,
+): void {
+  r.abilityFeedback = {
+    actorId,
+    action,
+    accepted,
+    reason,
+    message,
+    at: Number(r.timeSec.toFixed(2)),
+  };
+  if (!accepted) pushNotice(r, message, 1.8);
+}
+
+function pruneRollingUses(uses: number[], nowMs: number): number[] {
+  return uses.filter((usedAt) => nowMs - usedAt < GHOST_USE_WINDOW_MS);
+}
+
+function updateGhostRollingState(p: Player, nowMs: number): void {
+  p.teleportUses = pruneRollingUses(p.teleportUses, nowMs);
+  p.hypnotizeUses = pruneRollingUses(p.hypnotizeUses, nowMs);
+  p.usesLeft[0] = Math.max(0, 2 - p.teleportUses.length);
+  p.usesLeft[1] = Math.max(0, 2 - p.hypnotizeUses.length);
+  p.cooldowns[0] = p.teleportUses.length >= 2
+    ? Math.max(0, (GHOST_USE_WINDOW_MS - (nowMs - p.teleportUses[0])) / 1000)
+    : 0;
+  p.cooldowns[1] = p.hypnotizeUses.length >= 2
+    ? Math.max(0, (GHOST_USE_WINDOW_MS - (nowMs - p.hypnotizeUses[0])) / 1000)
+    : 0;
+}
+
 function shuffle<T>(items: readonly T[]): T[] {
   const arr = [...items];
   for (let i = arr.length - 1; i > 0; i--) {
@@ -167,8 +206,8 @@ function shuffle<T>(items: readonly T[]): T[] {
 
 function initialUsesLeft(role: Role | null, sClass: SurvivorClass | null): [number, number, number, number, number] {
   if (role === 'ghost') {
-    // [Teleport (2/60s rolling), Wall Phase (4), Hypnotize (3), Lure (inf), Anti-Grav (inf)]
-    return [2, 4, 3, -1, -1];
+    // [Survivor Teleport (2/60s rolling), Hypnotize Survivor (2/60s rolling), unused, unused, unused]
+    return [2, 2, -1, -1, -1];
   }
   // Survivors: Slot 0 is class active ability
   if (sClass === 'veil' || sClass === 'warden') return [3, -1, -1, -1, -1];
@@ -272,9 +311,9 @@ function createPlayer(id: string, ws: WebSocket, name: string, index: number): P
     pendingAbility: null,
     pendingFire: false,
     pendingInteract: false,
-    teleportHistory: [],
+    teleportUses: [],
+    hypnotizeUses: [],
     teleportTarget: null,
-    lureCycle: 0,
     input: blankInput(),
   };
 }
@@ -300,6 +339,7 @@ function snapshot(r: Room): RoomSnapshot {
     lastHealedIds: r.timeSec < r.healPulseUntil ? r.lastHealedIds : [],
     notice: r.notice && r.timeSec < r.noticeUntil ? r.notice : null,
     noticeUntil: Number(r.noticeUntil.toFixed(2)),
+    abilityFeedback: r.abilityFeedback,
     players: [...r.players.values()].map(
       ({
         ws,
@@ -310,9 +350,9 @@ function snapshot(r: Room): RoomSnapshot {
         pendingAbility,
         pendingFire,
         pendingInteract,
-        teleportHistory,
+        teleportUses,
+        hypnotizeUses,
         teleportTarget,
-        lureCycle,
         ...p
       }) =>
         maskLobby
@@ -344,6 +384,7 @@ function resetMatchEntities(r: Room, clearRoles = false) {
   r.lastHealedIds = [];
   r.notice = null;
   r.noticeUntil = 0;
+  r.abilityFeedback = null;
 
   for (const p of r.players.values()) {
     if (clearRoles) {
@@ -391,9 +432,9 @@ function resetMatchEntities(r: Room, clearRoles = false) {
       pendingAbility: null,
       pendingFire: false,
       pendingInteract: false,
-      teleportHistory: [],
+      teleportUses: [],
+      hypnotizeUses: [],
       teleportTarget: null,
-      lureCycle: 0,
       input: blankInput(),
     });
   }
@@ -636,126 +677,105 @@ function handleSurvivorAbility(r: Room, p: Player, gs: Player[], ss: Player[]): 
   }
 }
 
-function handleGhostAbility(r: Room, p: Player, slot: 0 | 1 | 2 | 3 | 4, ss: Player[]): void {
-  if (p.frozenUntil > r.timeSec) return;
+function handleGhostAbility(r: Room, p: Player, slot: 0 | 1, ss: Player[]): void {
+  if (p.frozenUntil > r.timeSec) {
+    setAbilityFeedback(r, p.id, slot === 0 ? 'teleport' : 'hypnotize', false, 'FROZEN', 'Ghost is frozen.');
+    return;
+  }
 
-  // Slot 0: Survivor Teleport (max 2 uses per rolling 60s window!)
+  const nowMs = Math.round(r.timeSec * 1000);
+  updateGhostRollingState(p, nowMs);
+  const target = ss.find((s) => s.id === p.input.abilityTargetId) ?? null;
+
   if (slot === 0) {
-    p.teleportHistory = p.teleportHistory.filter((t) => r.timeSec - t < 60.0);
-    if (p.teleportHistory.length >= 2 || p.teleportPendingUntil > r.timeSec) return;
+    if (p.teleportPendingUntil > r.timeSec) {
+      setAbilityFeedback(r, p.id, 'teleport', false, 'CAST_IN_PROGRESS', 'Survivor Teleport is already arriving.');
+      return;
+    }
+    if (p.teleportUses.length >= 2) {
+      setAbilityFeedback(r, p.id, 'teleport', false, 'ROLLING_LIMIT', 'Survivor Teleport is recharging; max 2 uses per 60s.');
+      return;
+    }
+    if (!target || (target.status !== 'ALIVE' && target.status !== 'HIDDEN') || target.invisibleUntil > r.timeSec) {
+      setAbilityFeedback(r, p.id, 'teleport', false, 'INVALID_TARGET', 'Select a visible Survivor before teleporting.');
+      return;
+    }
+    const teleportLook = lookVector(p.yaw, p.pitch);
+    const teleportDx = target.x - p.x;
+    const teleportDy = target.y + 1.0 - (p.y + GHOST_EYE_HEIGHT);
+    const teleportDz = target.z - p.z;
+    const teleportDist = Math.hypot(teleportDx, teleportDy, teleportDz);
+    const teleportDot = teleportDist > 0.01
+      ? (teleportDx * teleportLook.x + teleportDy * teleportLook.y + teleportDz * teleportLook.z) / teleportDist
+      : -1;
+    if (teleportDist > 45.0 || teleportDot < 0.38) {
+      setAbilityFeedback(r, p.id, 'teleport', false, 'INVALID_TARGET', 'Aim at the Survivor you want to teleport to.');
+      return;
+    }
 
-    const targets = ss.filter((s) => s.status === 'ALIVE' || s.status === 'HIDDEN');
-    if (!targets.length) return;
-    // Prefer visible/non-hidden targets; fallback to any alive/hidden
-    const visible = targets.filter((s) => s.status === 'ALIVE' && s.invisibleUntil <= r.timeSec);
-    const pool = visible.length ? visible : targets;
-    pool.sort(
-      (a, b) =>
-        Math.hypot(a.x - p.x, a.y - p.y, a.z - p.z) -
-        Math.hypot(b.x - p.x, b.y - p.y, b.z - p.z)
-    );
-    const tgt = pool[pool.length > 1 ? 0 : 0];
-    p.teleportHistory.push(r.timeSec);
-    p.usesLeft[0] = Math.max(0, 2 - p.teleportHistory.length);
-    p.teleportTarget = { x: tgt.x, y: tgt.y, z: tgt.z };
-    p.teleportPendingUntil = r.timeSec + 0.6;
+    p.teleportUses.push(nowMs);
+    p.teleportTarget = { x: target.x, y: target.y, z: target.z };
+    p.teleportPendingUntil = r.timeSec + TELEPORT_TELEGRAPH_SEC;
+    updateGhostRollingState(p, nowMs);
     r.events.push({
       kind: 'teleport_warn',
       id: crypto.randomUUID().slice(0, 6),
-      x: tgt.x,
-      y: tgt.y,
-      z: tgt.z,
-      until: r.timeSec + 0.85,
+      x: target.x,
+      y: target.y,
+      z: target.z,
+      until: r.timeSec + TELEPORT_TELEGRAPH_SEC + 0.25,
     });
+    setAbilityFeedback(r, p.id, 'teleport', true, 'TELEPORT_QUEUED', `Teleporting to ${target.name}…`);
     return;
   }
 
-  // Slot 1: Wall Phase (4 uses/match, 20s cd, 2.5s duration)
-  if (slot === 1) {
-    if (p.cooldowns[1] > 0 || p.usesLeft[1] <= 0) return;
-    p.usesLeft[1] -= 1;
-    p.cooldowns[1] = 20.0;
-    p.wallPhaseUntil = r.timeSec + 2.5;
+  if (p.hypnotizeUses.length >= 2) {
+    setAbilityFeedback(r, p.id, 'hypnotize', false, 'ROLLING_LIMIT', 'Hypnotize Survivor is recharging; max 2 uses per 60s.');
+    return;
+  }
+  if (!target || target.status !== 'ALIVE' || target.invisibleUntil > r.timeSec) {
+    setAbilityFeedback(r, p.id, 'hypnotize', false, 'INVALID_TARGET', 'Aim at a visible, living Survivor.');
     return;
   }
 
-  // Slot 2: Hypnotize (3 uses/match, 60s cd, 12m gaze -> 10s hypnotize!)
-  if (slot === 2) {
-    if (p.cooldowns[2] > 0 || p.usesLeft[2] <= 0) return;
-    const look = lookVector(p.yaw, p.pitch);
-    let bestTarget: Player | null = null;
-    let bestScore = -1;
-    for (const s of ss) {
-      if (s.status !== 'ALIVE' || s.invisibleUntil > r.timeSec) continue;
-      const dx = s.x - p.x;
-      const dy = s.y + 1.0 - (p.y + GHOST_EYE_HEIGHT);
-      const dz = s.z - p.z;
-      const dist = Math.hypot(dx, dy, dz);
-      if (dist > 12.0 || dist < 0.01) continue;
-      const dot = (dx * look.x + dy * look.y + dz * look.z) / dist;
-      if (dot < 0.72) continue; // ~44° half-cone gaze
-      if (!hasLineOfSight(p.x, p.y + GHOST_EYE_HEIGHT, p.z, s.x, s.y + 1.1, s.z, r.openDoors)) {
-        continue;
-      }
-      if (dot > bestScore) {
-        bestScore = dot;
-        bestTarget = s;
-      }
-    }
-    if (!bestTarget) {
-      pushNotice(r, 'No visible Survivor in Hypnotize gaze (12m)!', 1.6);
-      return;
-    }
-    p.usesLeft[2] -= 1;
-    p.cooldowns[2] = 60.0;
-    bestTarget.hypnotizedUntil = r.timeSec + 10.0;
-    bestTarget.hypnotizedByX = p.x;
-    bestTarget.hypnotizedByY = p.y;
-    bestTarget.hypnotizedByZ = p.z;
-    pushNotice(r, `${bestTarget.name} is HYPNOTIZED for 10s!`, 2.6);
+  const look = lookVector(p.yaw, p.pitch);
+  const dx = target.x - p.x;
+  const dy = target.y + 1.0 - (p.y + GHOST_EYE_HEIGHT);
+  const dz = target.z - p.z;
+  const dist = Math.hypot(dx, dy, dz);
+  const dot = dist > 0.01 ? (dx * look.x + dy * look.y + dz * look.z) / dist : -1;
+  const hasLOS = hasLineOfSight(
+    p.x,
+    p.y + GHOST_EYE_HEIGHT,
+    p.z,
+    target.x,
+    target.y + 1.1,
+    target.z,
+    r.openDoors
+  );
+  if (dist > 12.0 || dot < 0.72 || !hasLOS) {
+    setAbilityFeedback(r, p.id, 'hypnotize', false, 'INVALID_TARGET', 'Target must be within 12m and in clear line of sight.');
     return;
   }
 
-  // Slot 3: Lure / Mimic Sound (12s cd, up to 20m away)
-  if (slot === 3) {
-    if (p.cooldowns[3] > 0) return;
-    p.cooldowns[3] = 12.0;
-    const look = lookVector(p.yaw, p.pitch);
-    const hit = raycastSolid(
-      p.x,
-      p.y + GHOST_EYE_HEIGHT,
-      p.z,
-      look.x,
-      look.y,
-      look.z,
-      20.0,
-      r.openDoors
-    );
-    const sound = LURE_SOUNDS[p.lureCycle++ % LURE_SOUNDS.length];
-    r.events.push({
-      kind: 'lure_sound',
-      id: crypto.randomUUID().slice(0, 6),
-      x: hit.x,
-      y: hit.y,
-      z: hit.z,
-      sound,
-      until: r.timeSec + 2.2,
-    });
-    return;
-  }
-
-  // Slot 4: Anti-Gravity Vertical Float (14s cd, 4.5s duration)
-  if (slot === 4) {
-    if (p.cooldowns[4] > 0) return;
-    p.cooldowns[4] = ANTIGRAV_COOLDOWN;
-    p.antiGrav = ANTIGRAV_DURATION;
-    p.antiGravActive = true;
-    p.antiGravTime = ANTIGRAV_DURATION;
-  }
+  p.hypnotizeUses.push(nowMs);
+  target.hypnotizedUntil = r.timeSec + HYPNOTIZE_DURATION_SEC;
+  target.hypnotizedByX = p.x;
+  target.hypnotizedByY = p.y;
+  target.hypnotizedByZ = p.z;
+  updateGhostRollingState(p, nowMs);
+  setAbilityFeedback(r, p.id, 'hypnotize', true, 'HYPNOTIZED', `${target.name} is hypnotized for 10s.`);
 }
 
 function handleGhostFire(r: Room, g: Player, ss: Player[]): void {
-  if (g.frozenUntil > r.timeSec || g.weaponCooldown > 0) return;
+  if (g.frozenUntil > r.timeSec) {
+    setAbilityFeedback(r, g.id, 'knife', false, 'FROZEN', 'Ghost is frozen.');
+    return;
+  }
+  if (g.weaponCooldown > 0) {
+    setAbilityFeedback(r, g.id, 'knife', false, 'COOLDOWN', `Knife / Scythe Strike recharges in ${g.weaponCooldown.toFixed(1)}s.`);
+    return;
+  }
   g.weaponCooldown = KNIFE_COOLDOWN; // 1.1s per-swing cooldown
   g.knifeSwingUntil = r.timeSec + 0.32;
 
@@ -789,6 +809,17 @@ function handleGhostFire(r: Room, g: Player, ss: Player[]): void {
 
   if (bestTarget) {
     damageSurvivor(r, bestTarget, KNIFE_DAMAGE); // Exact 25 HP per hit (4-hit kill)
+    r.events.push({
+      kind: 'hit_spark',
+      id: crypto.randomUUID().slice(0, 6),
+      x: bestTarget.x,
+      y: bestTarget.y + 1.15,
+      z: bestTarget.z,
+      until: r.timeSec + 0.35,
+    });
+    setAbilityFeedback(r, g.id, 'knife', true, 'HIT_CONFIRMED', `Knife / Scythe Strike hit ${bestTarget.name} for 25 HP.`);
+  } else {
+    setAbilityFeedback(r, g.id, 'knife', false, 'NO_VALID_TARGET', 'Face a Survivor up close before striking.');
   }
 }
 
@@ -937,14 +968,9 @@ function step(r: Room) {
     p.antiGravActive = p.role === 'ghost' && p.antiGrav > 0;
     p.antiGravTime = p.antiGravActive ? p.antiGrav : 0;
 
-    // Rolling 60s window for Ghost Teleport (2 uses per 60s!)
+    // Keep both Ghost rolling windows authoritative and synchronized every snapshot.
     if (p.role === 'ghost') {
-      p.teleportHistory = p.teleportHistory.filter((t) => r.timeSec - t < 60.0);
-      p.usesLeft[0] = Math.max(0, 2 - p.teleportHistory.length);
-      p.cooldowns[0] =
-        p.usesLeft[0] === 0 && p.teleportHistory.length > 0
-          ? Math.max(0, 60.0 - (r.timeSec - p.teleportHistory[0]))
-          : 0;
+      updateGhostRollingState(p, Math.round(r.timeSec * 1000));
 
       // Finish pending dark-smoke teleport arrival
       if (p.teleportTarget && r.timeSec >= p.teleportPendingUntil) {
@@ -1042,8 +1068,8 @@ function step(r: Room) {
     }
 
     const radius = p.role === 'ghost' ? GHOST_RADIUS : SURVIVOR_RADIUS;
-    const wallPhase = p.role === 'ghost' && p.wallPhaseUntil > r.timeSec;
-    stepCharacterPhysics(p, nx, moveY, nz, speed, radius, dt, p.antiGravActive, r.openDoors, wallPhase);
+    // Ghost has no legacy wall-phase/anti-gravity ability in the reset kit.
+    stepCharacterPhysics(p, nx, moveY, nz, speed, radius, dt, false, r.openDoors, false);
 
     if (p.role === 'ghost') {
       p.y = Math.max(0, Math.min(MAX_GHOST_Y, p.y));
@@ -1179,6 +1205,7 @@ wss.on('connection', (ws) => {
         lastHealedIds: [],
         notice: null,
         noticeUntil: 0,
+        abilityFeedback: null,
         recentGhostIds: [],
         players: new Map(),
       };
@@ -1284,11 +1311,17 @@ wss.on('connection', (ws) => {
         pitch: Number.isFinite(inp.pitch) ? inp.pitch : me.pitch,
         sprint: Boolean(inp.sprint),
         abilitySlot: null,
+        abilityTargetId: typeof inp.abilityTargetId === 'string' ? inp.abilityTargetId.slice(0, 64) : null,
         fire: false,
         interact: false,
       };
-      if (inp.abilitySlot !== null && inp.abilitySlot >= 0 && inp.abilitySlot <= 4) {
-        me.pendingAbility = inp.abilitySlot;
+      if (inp.abilitySlot !== null) {
+        const requestedSlot = Number(inp.abilitySlot);
+        if (requestedSlot === 0 || requestedSlot === 1) {
+          me.pendingAbility = requestedSlot;
+        } else {
+          setAbilityFeedback(room, me.id, 'unknown', false, 'INVALID_ABILITY', 'Ghost kit only accepts LMB, Key 1, and Key 2.');
+        }
       }
       if (inp.fire) me.pendingFire = true;
       if (inp.interact) me.pendingInteract = true;

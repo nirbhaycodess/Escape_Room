@@ -4,7 +4,7 @@
   "description": "5-floor multiplayer 4v1 survival horror game for mobile, tablet, and desktop.",
   "start_url": "/",
   "display": "fullscreen",
-  "orientation": "any",
+  "orientation": "landscape",
   "background_color": "#091110",
   "theme_color": "#091110",
   "icons": [

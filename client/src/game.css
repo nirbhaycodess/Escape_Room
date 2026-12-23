@@ -172,6 +172,37 @@ button {
   color: #f1f5f9;
 }
 
+.er-ability-card {
+  display: grid;
+  gap: 2px;
+  min-width: 210px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: rgba(6, 12, 12, 0.9);
+  border: 1px solid #334155;
+  text-align: left;
+  line-height: 1.25;
+}
+
+.er-ability-card span,
+.er-ability-card small {
+  color: #cbd5e1;
+  font-size: 9px;
+}
+
+.er-hit-marker {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 8;
+  color: #fecdd3;
+  font: 900 34px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-shadow: 0 0 10px #e11d48, 0 0 22px rgba(225, 29, 72, 0.9);
+  opacity: 0;
+}
+
 /* ---- Mobile & Tablet Virtual Touch Controls ---- */
 .er-touch-layer {
   position: fixed;
@@ -237,6 +268,35 @@ button {
   gap: 8px;
   align-items: center;
   justify-content: flex-end;
+}
+
+.er-touch-help {
+  max-width: 430px;
+  padding: 5px 9px;
+  border: 1px solid rgba(94, 234, 212, 0.34);
+  border-radius: 8px;
+  background: rgba(4, 9, 9, 0.78);
+  color: #ccfbf1;
+  font: 700 10px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-align: center;
+}
+
+.er-ghost-action {
+  min-width: 205px;
+  min-height: 62px;
+  border-radius: 10px;
+  text-align: left;
+  align-items: flex-start;
+  padding: 7px 9px;
+}
+
+.er-ghost-action b {
+  font-size: 10px;
+}
+
+.er-ghost-action small {
+  font-size: 8px;
+  line-height: 1.2;
 }
 
 .er-tbtn {
@@ -369,3 +429,125 @@ button {
   }
 }
 
+/* ---- Mobile & Tablet Landscape-Only Lock Overlay ---- */
+.er-rotate-lock {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+    max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  background: radial-gradient(circle at center, #0e1a18 0%, #050908 100%);
+  color: #d6ece6;
+  text-align: center;
+  font: 600 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.er-rotate-lock.show {
+  display: flex;
+}
+
+.er-rotate-icon {
+  width: 58px;
+  height: 92px;
+  border: 3px solid #5eead4;
+  border-radius: 10px;
+  position: relative;
+  box-shadow: 0 0 24px rgba(94, 234, 212, 0.28);
+  animation: er-rotate-hint 2.2s ease-in-out infinite;
+}
+
+.er-rotate-icon::after {
+  content: '';
+  position: absolute;
+  bottom: 6px;
+  left: 50%;
+  width: 14px;
+  height: 3px;
+  margin-left: -7px;
+  border-radius: 2px;
+  background: #5eead4;
+}
+
+@keyframes er-rotate-hint {
+  0%, 15% { transform: rotate(0deg); }
+  50%, 80% { transform: rotate(-90deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@media (orientation: portrait) and (pointer: coarse) {
+  .er-rotate-lock {
+    display: flex;
+  }
+}
+
+/* ---- Immersive Fullscreen Mobile Gameplay (hide extra HUD/tab info) ---- */
+.er-mobile-drawer {
+  display: flex;
+  gap: 6px;
+}
+
+.er-gear-btn,
+.er-floor-badge {
+  display: none;
+}
+
+body.er-mobile-play .er-hud {
+  display: none;
+}
+
+body.er-mobile-play .er-quick-bar {
+  top: max(8px, env(safe-area-inset-top));
+  left: max(8px, env(safe-area-inset-left));
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+body.er-mobile-play .er-gear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  min-height: 32px;
+  padding: 0 9px;
+}
+
+body.er-mobile-play .er-floor-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: rgba(4, 9, 9, 0.72);
+  border: 1px solid rgba(94, 234, 212, 0.3);
+  color: #99f6e4;
+  font: 700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  pointer-events: none;
+}
+
+body.er-mobile-play .er-mobile-drawer {
+  display: none;
+}
+
+body.er-mobile-play .er-mobile-drawer.open {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+body.er-mobile-play .er-hp-wrap {
+  top: max(8px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  gap: 6px;
+  font-size: 10px;
+}
+
+body.er-mobile-play .er-ability-bar {
+  display: none !important;
+}
