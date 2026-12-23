@@ -555,3 +555,165 @@ body.er-mobile-play .er-hp-wrap {
 body.er-mobile-play .er-ability-bar {
   display: none !important;
 }
+
+/* ---- Android touch-control pass: large targets, clear zones, safe-area spacing ---- */
+@media (pointer: coarse) {
+  .er-touch-layer {
+    isolation: isolate;
+  }
+
+  .er-look-zone {
+    width: 56%;
+    background: linear-gradient(90deg, transparent 0%, rgba(94, 234, 212, 0.025) 100%);
+  }
+
+  .er-look-zone::after {
+    content: 'DRAG RIGHT SIDE TO LOOK';
+    position: absolute;
+    top: max(78px, calc(env(safe-area-inset-top) + 54px));
+    right: 16px;
+    padding: 6px 10px;
+    border: 1px solid rgba(148, 163, 184, 0.26);
+    border-radius: 999px;
+    background: rgba(4, 9, 9, 0.46);
+    color: rgba(226, 232, 240, 0.72);
+    font: 700 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    letter-spacing: 0.04em;
+    pointer-events: none;
+  }
+
+  .er-joy-base {
+    width: clamp(148px, 22vh, 190px);
+    height: clamp(148px, 22vh, 190px);
+    left: max(18px, calc(env(safe-area-inset-left) + 14px));
+    bottom: max(22px, calc(env(safe-area-inset-bottom) + 16px));
+    border: 3px solid rgba(94, 234, 212, 0.62);
+    background: radial-gradient(circle, rgba(15, 118, 110, 0.24), rgba(4, 12, 12, 0.78) 68%);
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.58), inset 0 0 28px rgba(94, 234, 212, 0.12);
+  }
+
+  .er-joy-base::before {
+    content: 'MOVE';
+    position: absolute;
+    left: 50%;
+    top: 16%;
+    transform: translateX(-50%);
+    color: rgba(204, 251, 241, 0.66);
+    font: 800 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    letter-spacing: 0.12em;
+    pointer-events: none;
+  }
+
+  .er-joy-knob {
+    width: clamp(64px, 10vh, 82px);
+    height: clamp(64px, 10vh, 82px);
+    margin: calc(clamp(64px, 10vh, 82px) / -2) 0 0 calc(clamp(64px, 10vh, 82px) / -2);
+    border: 3px solid rgba(236, 253, 245, 0.9);
+    background: radial-gradient(circle at 32% 28%, #99f6e4, #0f766e 66%, #064e4a);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.68), 0 0 18px rgba(45, 212, 191, 0.28);
+  }
+
+  .er-touch-actions {
+    width: min(470px, calc(100vw - 150px));
+    right: max(14px, calc(env(safe-area-inset-right) + 10px));
+    bottom: max(16px, calc(env(safe-area-inset-bottom) + 12px));
+    gap: 9px;
+    padding: 10px;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 18px;
+    background: linear-gradient(145deg, rgba(4, 9, 9, 0.84), rgba(10, 20, 20, 0.68));
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    backdrop-filter: blur(8px);
+  }
+
+  .er-touch-row {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+  }
+
+  .er-touch-help {
+    width: 100%;
+    max-width: none;
+    min-height: 28px;
+    display: grid;
+    place-items: center;
+    padding: 6px 9px;
+    font-size: 10px;
+  }
+
+  .er-tbtn,
+  .er-tbtn.primary {
+    width: 100%;
+    min-width: 0;
+    min-height: 76px;
+    padding: 8px 9px;
+    border-radius: 14px;
+    border-width: 2px;
+    background: rgba(8, 20, 20, 0.9);
+    font-size: 11px;
+    line-height: 1.25;
+  }
+
+  .er-tbtn:active,
+  .er-tbtn.active {
+    transform: scale(0.965);
+    filter: brightness(1.22);
+  }
+
+  .er-tbtn small {
+    margin-top: 2px;
+    font-size: 9px;
+    line-height: 1.2;
+  }
+
+  .er-ghost-action {
+    min-height: 82px;
+    align-items: flex-start;
+    justify-content: center;
+    text-align: left;
+    border-color: rgba(94, 234, 212, 0.5);
+  }
+
+  .er-ghost-action b {
+    font-size: 11px;
+    line-height: 1.2;
+  }
+
+  .er-ghost-action small {
+    font-size: 9px;
+  }
+}
+
+@media (pointer: coarse) and (max-width: 700px) and (orientation: landscape) {
+  .er-touch-actions {
+    width: calc(100vw - 132px);
+    right: max(8px, calc(env(safe-area-inset-right) + 6px));
+    bottom: max(8px, calc(env(safe-area-inset-bottom) + 6px));
+    padding: 7px;
+    gap: 6px;
+    border-radius: 14px;
+  }
+
+  .er-touch-row {
+    gap: 6px;
+  }
+
+  .er-tbtn,
+  .er-tbtn.primary,
+  .er-ghost-action {
+    min-height: 68px;
+    padding: 6px 7px;
+    border-radius: 11px;
+  }
+
+  .er-ghost-action b {
+    font-size: 9px;
+  }
+
+  .er-ghost-action small,
+  .er-tbtn small {
+    font-size: 7.5px;
+  }
+}

@@ -1168,6 +1168,7 @@ const triggerTouchAction = (action: string, isDown: boolean) => {
   if (action === 'rise') { touchRiseHeld = isDown; return; }
   if (action === 'descend') { touchDescendHeld = isDown; return; }
   if (!isDown) return;
+  if (typeof navigator.vibrate === 'function') navigator.vibrate(action === 'knife' ? 18 : 10);
   if (action === 'interact') queuedInteract = true;
   else if (action === 'light') localFlashlightToggle = !localFlashlightToggle;
   else if (action === 'sprint') touchSprintToggle = !touchSprintToggle;
