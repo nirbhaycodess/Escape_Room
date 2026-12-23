@@ -21,6 +21,8 @@ export class MatchClient {
   private onConnection: (state: ConnectionState, message: string) => void;
   private onError: (message: string) => void;
   private onReset?: () => void;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private destroyed = false;
 
   constructor(
     url: string,
@@ -35,6 +37,31 @@ export class MatchClient {
     this.onError = onError;
     this.onReset = onReset;
     this.connect();
+
+    // Mobile background/screen-lock & bfcache reconnect resilience
+    document.addEventListener('visibilitychange', this.handleResume);
+    window.addEventListener('pageshow', this.handleResume);
+  }
+
+  private handleResume = (): void => {
+    if (this.destroyed || document.visibilityState === 'hidden') return;
+    if (this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+      if (this.reconnectTimer) return;
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null;
+        if (!this.destroyed && (this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING)) {
+          this.reconnect();
+        }
+      }, 350);
+    }
+  };
+
+  destroy(): void {
+    this.destroyed = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    document.removeEventListener('visibilitychange', this.handleResume);
+    window.removeEventListener('pageshow', this.handleResume);
+    try { this.ws.close(); } catch { /* ignore */ }
   }
 
   get isConnected(): boolean {

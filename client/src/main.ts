@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import './game.css';
 import { buildArena } from './arena';
 import { applyCorpsePose, createGhostRig, createMedicAngelRig, createNunGhostRig, createPlushGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, yawToModelRotationY, type CharacterRig } from './characters';
 import { MatchClient } from './net';
@@ -51,18 +52,40 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x091110);
 scene.fog = new THREE.FogExp2(0x0b1514, 0.046);
 
+// ---- Adaptive Graphics Quality Tier (Low / Med / High for Mobile, Tablet & Desktop) ----
+type GraphicsTier = 'low' | 'med' | 'high';
+const isCoarsePointer = (): boolean =>
+  Boolean(window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
+const detectDefaultGfxTier = (): GraphicsTier => {
+  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  const w = Math.min(window.innerWidth, window.innerHeight);
+  if ((mem && mem <= 3) || (isCoarsePointer() && w < 440)) return 'low';
+  if (isCoarsePointer() || window.innerWidth <= 1280) return 'med';
+  return 'high';
+};
+let gfxTier: GraphicsTier = detectDefaultGfxTier();
+let touchControlsEnabled = isCoarsePointer();
+
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
 renderer.shadowMap.enabled = false;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
-document.body.style.margin = '0';
-document.body.style.overflow = 'hidden';
-document.body.style.background = '#091110';
 document.body.appendChild(renderer.domElement);
 
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.12, 80);
+
+function applyGraphicsTier(tier: GraphicsTier): void {
+  gfxTier = tier;
+  const dpr = window.devicePixelRatio || 1;
+  const maxRatio = tier === 'low' ? 1.0 : tier === 'med' ? 1.5 : 2.0;
+  renderer.setPixelRatio(Math.min(dpr, maxRatio));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  camera.far = tier === 'low' ? 52 : tier === 'med' ? 68 : 85;
+  camera.updateProjectionMatrix();
+  const shadowSize = tier === 'high' ? 2048 : tier === 'med' ? 1024 : 512;
+  flashlight.shadow.mapSize.set(shadowSize, shadowSize);
+}
 camera.rotation.order = 'YXZ';
 scene.add(camera);
 
@@ -557,13 +580,31 @@ let smoothedStairPitch = 0;
 let walkBobPhase = 0;
 const sensitivity = 0.0024;
 let hiddenYawOffset = 0;
-let spectatorIndex = 0;
 let soloGhostYaw = GHOST_SPAWN.yaw;
 let soloSurvivorYaw = SURVIVOR_SPAWNS[0].yaw;
+let localFlashlightToggle = true;
+let touchSprintToggle = false;
+let touchRiseHeld = false;
+let touchDescendHeld = false;
+let joyX = 0;
+let joyY = 0;
+let joySprint = false;
+const touchLookSens = 0.0052;
+
+applyGraphicsTier(gfxTier);
 
 renderer.domElement.addEventListener('click', () => {
   horrorAudio.unlock();
-  if (renderer.domElement.requestPointerLock) renderer.domElement.requestPointerLock();
+  if (touchControlsEnabled) return;
+  try {
+    const req = renderer.domElement.requestPointerLock as unknown as (() => Promise<void> | void) | undefined;
+    const res = req?.call(renderer.domElement);
+    if (res && typeof (res as Promise<void>).catch === 'function') {
+      (res as Promise<void>).catch(() => { /* safe fallback on mobile/tablet */ });
+    }
+  } catch {
+    // Pointer Lock unsupported or rejected — drag/keyboard fallback stays active
+  }
 });
 renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -589,11 +630,10 @@ window.addEventListener('keydown', (e) => {
   horrorAudio.unlock();
   if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
   if (!e.repeat) {
-    if (e.code === 'Tab') {
-      const me = getLocalPlayerSnapshot();
-      if (inOnlineMatch() && me?.status === 'DEAD') spectatorIndex++;
-    }
     if (e.code === 'KeyF') queuedInteract = true;
+    if (e.code === 'KeyT' && getActiveRole() === 'survivor') {
+      localFlashlightToggle = !localFlashlightToggle;
+    }
     if (e.code === 'KeyE' && getActiveRole() === 'survivor') queuedAbility = 0;
     if (getActiveRole() === 'ghost') {
       if (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') queuedAbility = 0; // Teleport
@@ -621,23 +661,22 @@ renderer.domElement.addEventListener('mousedown', (e) => {
   }
 });
 
-// ---- UI Elements ----
+// ---- UI Elements (Responsive across Phone, Tablet & Desktop) ----
 const lobby = document.createElement('div');
-lobby.style.cssText =
-  'position:fixed;inset:0;display:grid;place-items:center;background:rgba(4,8,8,.82);z-index:10;color:#e5e7eb;font:13px ui-monospace,monospace;';
+lobby.className = 'er-lobby';
 lobby.innerHTML = `
-  <form id="createJoin" style="display:grid;gap:10px;width:330px;background:rgba(10,16,16,.96);padding:22px;border:1px solid #35524f;border-radius:10px;box-shadow:0 18px 50px rgba(0,0,0,.7)">
+  <form id="createJoin" class="er-lobby-card">
     <strong style="letter-spacing:.1em;font-size:15px;color:#d6ece6">ESCAPE ROOM — 4v1</strong>
     <small style="color:#8fb0a9;line-height:1.35">5-Floor Haunted Mansion • 2–5 Players • Roles &amp; Kits Assigned Randomly</small>
-    <input name="name" placeholder="Your display name" maxlength="16" required autocomplete="off" style="padding:8px;background:#091110;color:#f1f5f9;border:1px solid #35524f;border-radius:5px">
-    <input name="code" placeholder="4-letter room code (to join)" maxlength="4" autocomplete="off" style="padding:8px;background:#091110;color:#f1f5f9;border:1px solid #35524f;border-radius:5px;text-transform:uppercase;letter-spacing:.14em">
-    <button type="submit" name="action" value="create" style="padding:9px;background:#0f766e;color:#fff;border:0;border-radius:5px;cursor:pointer;font-weight:bold">Create Lobby</button>
-    <button type="submit" name="action" value="join" style="padding:9px;background:#1e293b;color:#f1f5f9;border:1px solid #475569;border-radius:5px;cursor:pointer">Join Lobby</button>
-    <button type="button" id="exploreSolo" style="padding:7px;background:transparent;color:#99f6e4;border:1px dashed #35524f;border-radius:5px;cursor:pointer">Explore 5-Floor Mansion (Solo)</button>
+    <input name="name" placeholder="Your display name" maxlength="16" required autocomplete="off" enterkeyhint="next">
+    <input name="code" placeholder="4-letter room code (to join)" maxlength="4" autocomplete="off" autocapitalize="characters" enterkeyhint="go" style="text-transform:uppercase;letter-spacing:.16em">
+    <button type="submit" name="action" value="create" style="padding:10px;background:#0f766e;color:#fff;border:0;border-radius:6px;cursor:pointer">Create Lobby</button>
+    <button type="submit" name="action" value="join" style="padding:10px;background:#1e293b;color:#f1f5f9;border:1px solid #475569;border-radius:6px;cursor:pointer">Join Lobby</button>
+    <button type="button" id="exploreSolo" style="padding:9px;background:transparent;color:#99f6e4;border:1px dashed #35524f;border-radius:6px;cursor:pointer">Explore 5-Floor Mansion (Solo)</button>
     <small id="connectionStatus" role="status" style="color:#cbd5e1">Connecting to the game server…</small>
-    <button type="button" id="retry" style="display:none;padding:6px;background:#7c2d12;color:#fff;border:0;border-radius:5px;cursor:pointer">Wake Server / Reconnect</button>
+    <button type="button" id="retry" style="display:none;padding:8px;background:#7c2d12;color:#fff;border:0;border-radius:6px;cursor:pointer">Wake Server / Reconnect</button>
   </form>
-  <section id="roomView" style="display:none;gap:10px;width:360px;background:rgba(10,16,16,.96);padding:22px;border:1px solid #35524f;border-radius:10px;box-shadow:0 18px 50px rgba(0,0,0,.7)">
+  <section id="roomView" class="er-lobby-card" style="display:none">
     <div style="display:flex;justify-content:space-between;align-items:center">
       <strong style="letter-spacing:.08em;font-size:15px;color:#d6ece6">ROOM LOBBY</strong>
       <small id="playerCount" style="color:#99f6e4;font-weight:bold">0/5</small>
@@ -647,16 +686,31 @@ lobby.innerHTML = `
         <div style="font-size:10px;color:#8fb0a9;letter-spacing:.08em">ROOM CODE</div>
         <b id="roomCode" style="color:#5eead4;font-size:22px;letter-spacing:.22em"></b>
       </div>
-      <button type="button" id="copyCode" style="padding:7px 11px;background:#134e4a;color:#ccfbf1;border:1px solid #2dd4bf;border-radius:5px;cursor:pointer;font:700 11px ui-monospace,monospace">Copy Code</button>
+      <button type="button" id="copyCode" style="padding:8px 12px;background:#134e4a;color:#ccfbf1;border:1px solid #2dd4bf;border-radius:6px;cursor:pointer;font-size:11px">Copy Code</button>
     </div>
-    <div id="lobbyStatus" role="status" style="padding:6px 10px;border-radius:5px;font-size:12px;background:#0c1717;border:1px solid #334155;color:#fbbf24">Waiting for at least 2 players...</div>
-    <ul id="playerList" style="list-style:none;margin:0;padding:0;display:grid;gap:6px"></ul>
+    <div id="lobbyStatus" role="status" style="padding:7px 10px;border-radius:6px;font-size:12px;background:#0c1717;border:1px solid #334155;color:#fbbf24">Waiting for at least 2 players...</div>
+    <ul id="playerList" style="list-style:none;margin:0;padding:0;display:grid;gap:6px;max-height:32vh;overflow-y:auto"></ul>
     <small id="waitHostNote" style="display:none;color:#94a3b8;text-align:center">Waiting for host to start the match...</small>
     <small id="roomConnectionStatus" role="status" style="color:#cbd5e1"></small>
-    <button type="button" id="start" style="padding:9px;background:#dc2626;color:#fff;border:0;border-radius:5px;cursor:pointer;font-weight:bold">Start Match</button>
-    <button type="button" id="retryRoom" style="display:none;padding:6px;background:#7c2d12;color:#fff;border:0;border-radius:5px;cursor:pointer">Wake Server / Reconnect</button>
+    <button type="button" id="start" style="padding:10px;background:#dc2626;color:#fff;border:0;border-radius:6px;cursor:pointer">Start Match</button>
+    <button type="button" id="retryRoom" style="display:none;padding:8px;background:#7c2d12;color:#fff;border:0;border-radius:6px;cursor:pointer">Wake Server / Reconnect</button>
   </section>`;
 document.body.appendChild(lobby);
+
+// Keep lobby unclipped when mobile virtual keyboard opens/closes
+const syncVisualViewport = () => {
+  const vv = window.visualViewport;
+  if (vv) {
+    lobby.style.height = `${vv.height}px`;
+    lobby.style.top = `${vv.offsetTop}px`;
+  } else {
+    lobby.style.height = '100dvh';
+    lobby.style.top = '0px';
+  }
+};
+window.visualViewport?.addEventListener('resize', syncVisualViewport);
+window.visualViewport?.addEventListener('scroll', syncVisualViewport);
+syncVisualViewport();
 
 // Overlays
 const hideOverlay = document.createElement('div');
@@ -696,31 +750,190 @@ matchBanner.innerHTML = `<div id="bannerText"></div><div id="bannerSub" style="m
 document.body.appendChild(matchBanner);
 
 const hud = document.createElement('div');
-hud.style.cssText =
-  'position:fixed;top:12px;left:12px;pointer-events:none;z-index:6;color:#d6ece6;font:12px/1.55 ui-monospace,monospace;background:rgba(4,9,9,.78);border:1px solid rgba(94,234,212,.22);padding:10px 13px;border-radius:8px;white-space:pre;';
+hud.className = 'er-hud';
 document.body.appendChild(hud);
+
+// Quick Settings Pills (Graphics Quality: Low/Med/High + Touch HUD toggle)
+const quickBar = document.createElement('div');
+quickBar.className = 'er-quick-bar';
+const gfxBtn = document.createElement('button');
+gfxBtn.type = 'button';
+gfxBtn.className = 'er-pill-btn';
+gfxBtn.textContent = `GFX: ${gfxTier.toUpperCase()}`;
+gfxBtn.addEventListener('click', () => {
+  const order: GraphicsTier[] = ['low', 'med', 'high'];
+  const next = order[(order.indexOf(gfxTier) + 1) % order.length];
+  applyGraphicsTier(next);
+  gfxBtn.textContent = `GFX: ${next.toUpperCase()}`;
+});
+const touchBtn = document.createElement('button');
+touchBtn.type = 'button';
+touchBtn.className = 'er-pill-btn';
+touchBtn.textContent = `TOUCH: ${touchControlsEnabled ? 'ON' : 'OFF'}`;
+touchBtn.addEventListener('click', () => {
+  touchControlsEnabled = !touchControlsEnabled;
+  touchBtn.textContent = `TOUCH: ${touchControlsEnabled ? 'ON' : 'OFF'}`;
+  if (!touchControlsEnabled) {
+    joyX = 0; joyY = 0; joySprint = false;
+    touchRiseHeld = false; touchDescendHeld = false;
+    joyKnob.style.transform = 'translate(0px, 0px)';
+  }
+});
+quickBar.append(gfxBtn, touchBtn);
+document.body.appendChild(quickBar);
 
 // Survivor HP Bar + Key badge
 const hpWrap = document.createElement('div');
-hpWrap.style.cssText =
-  'position:fixed;top:12px;left:50%;transform:translateX(-50%);pointer-events:none;z-index:6;display:none;align-items:center;gap:10px;background:rgba(4,9,9,.82);border:1px solid rgba(94,234,212,.25);padding:7px 14px;border-radius:8px;font:700 12px ui-monospace,monospace;color:#f1f5f9;';
-hpWrap.innerHTML = `<span id="hpLabel">HP 100/100</span><div style="width:140px;height:10px;background:#1e293b;border-radius:5px;overflow:hidden"><div id="hpFill" style="height:100%;width:100%;background:#10b981;transition:width 120ms ease"></div></div><span id="keyBadge" style="color:#fbbf24">KEY: —</span>`;
+hpWrap.className = 'er-hp-wrap';
+hpWrap.innerHTML = `<span id="hpLabel">HP 100/100</span><div style="width:110px;height:9px;background:#1e293b;border-radius:5px;overflow:hidden"><div id="hpFill" style="height:100%;width:100%;background:#10b981;transition:width 120ms ease"></div></div><span id="keyBadge" style="color:#fbbf24">KEY: —</span>`;
 document.body.appendChild(hpWrap);
 
 // Survivor-Only Squad Mini-Map / Floor Radar Canvas (NEVER rendered for Ghost!)
 const radarCanvas = document.createElement('canvas');
+radarCanvas.className = 'er-radar';
 radarCanvas.width = 156;
 radarCanvas.height = 156;
-radarCanvas.style.cssText =
-  'position:fixed;top:12px;right:12px;pointer-events:none;z-index:6;display:none;border-radius:50%;border:2px solid rgba(94,234,212,.55);background:rgba(4,12,12,.86);box-shadow:0 8px 28px rgba(0,0,0,.55);';
 document.body.appendChild(radarCanvas);
 const radarCtx = radarCanvas.getContext('2d')!;
 
-// Ability Hotbar
+// Desktop Ability Hotbar
 const abilityBar = document.createElement('div');
-abilityBar.style.cssText =
-  'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);pointer-events:none;z-index:6;display:flex;gap:8px;font:12px ui-monospace,monospace;color:#f1f5f9;';
+abilityBar.className = 'er-ability-bar';
 document.body.appendChild(abilityBar);
+
+// ---- Ergonomic Mobile & Tablet Virtual Touch Layer ----
+const touchLayer = document.createElement('div');
+touchLayer.className = 'er-touch-layer';
+const lookZone = document.createElement('div');
+lookZone.className = 'er-look-zone';
+const joyBase = document.createElement('div');
+joyBase.className = 'er-joy-base';
+const joyKnob = document.createElement('div');
+joyKnob.className = 'er-joy-knob';
+joyBase.appendChild(joyKnob);
+const touchActions = document.createElement('div');
+touchActions.className = 'er-touch-actions';
+touchLayer.append(lookZone, joyBase, touchActions);
+document.body.appendChild(touchLayer);
+
+// Left Thumb Analog Virtual Joystick (multi-touch pointerId tracking)
+let joyPointerId: number | null = null;
+const updateJoystick = (clientX: number, clientY: number) => {
+  const rect = joyBase.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const maxR = rect.width * 0.42;
+  const dx = clientX - cx;
+  const dy = clientY - cy;
+  const dist = Math.hypot(dx, dy);
+  const clamped = Math.min(maxR, dist);
+  const k = dist > 1e-4 ? clamped / dist : 0;
+  const ox = dx * k;
+  const oy = dy * k;
+  joyKnob.style.transform = `translate(${ox.toFixed(1)}px, ${oy.toFixed(1)}px)`;
+  const normX = ox / maxR;
+  const normY = oy / maxR;
+  const mag = Math.hypot(normX, normY);
+  if (mag < 0.08) {
+    joyX = 0; joyY = 0; joySprint = false;
+  } else {
+    joyX = normX;
+    joyY = normY;
+    joySprint = mag >= 0.85;
+  }
+};
+joyBase.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  horrorAudio.unlock();
+  joyPointerId = e.pointerId;
+  joyBase.setPointerCapture(e.pointerId);
+  updateJoystick(e.clientX, e.clientY);
+});
+joyBase.addEventListener('pointermove', (e) => {
+  if (e.pointerId !== joyPointerId) return;
+  e.preventDefault();
+  updateJoystick(e.clientX, e.clientY);
+});
+const endJoystick = (e: PointerEvent) => {
+  if (e.pointerId !== joyPointerId) return;
+  joyPointerId = null;
+  joyX = 0; joyY = 0; joySprint = false;
+  joyKnob.style.transform = 'translate(0px, 0px)';
+};
+joyBase.addEventListener('pointerup', endJoystick);
+joyBase.addEventListener('pointercancel', endJoystick);
+
+// Right Thumb Camera Look Zone (safe drag-look without Pointer Lock)
+let lookPointerId: number | null = null;
+let lastLookX = 0;
+let lastLookY = 0;
+lookZone.addEventListener('pointerdown', (e) => {
+  horrorAudio.unlock();
+  if (lookPointerId !== null) return;
+  lookPointerId = e.pointerId;
+  lastLookX = e.clientX;
+  lastLookY = e.clientY;
+  lookZone.setPointerCapture(e.pointerId);
+});
+lookZone.addEventListener('pointermove', (e) => {
+  if (e.pointerId !== lookPointerId) return;
+  const dx = e.clientX - lastLookX;
+  const dy = e.clientY - lastLookY;
+  lastLookX = e.clientX;
+  lastLookY = e.clientY;
+  if (getCurrentHiddenSpot()) {
+    hiddenYawOffset = Math.max(-0.42, Math.min(0.42, hiddenYawOffset - dx * touchLookSens));
+    pitch = Math.max(-0.28, Math.min(0.28, pitch - dy * touchLookSens));
+  } else {
+    yaw -= dx * touchLookSens;
+    pitch = Math.max(-1.25, Math.min(1.25, pitch - dy * touchLookSens));
+  }
+});
+const endLook = (e: PointerEvent) => {
+  if (e.pointerId !== lookPointerId) return;
+  lookPointerId = null;
+};
+lookZone.addEventListener('pointerup', endLook);
+lookZone.addEventListener('pointercancel', endLook);
+
+// Dynamic Role-Specific Touch Action Buttons (delegated pointer handlers for zero rebuild lag)
+let lastTouchButtonsKey = '';
+const triggerTouchAction = (action: string, isDown: boolean) => {
+  horrorAudio.unlock();
+  if (action === 'rise') { touchRiseHeld = isDown; return; }
+  if (action === 'descend') { touchDescendHeld = isDown; return; }
+  if (!isDown) return;
+  if (action === 'interact') queuedInteract = true;
+  else if (action === 'light') localFlashlightToggle = !localFlashlightToggle;
+  else if (action === 'sprint') touchSprintToggle = !touchSprintToggle;
+  else if (action === 'surv_ab') queuedAbility = 0;
+  else if (action === 'knife') {
+    queuedFire = true;
+    weaponSwingTimer = 0.28;
+    horrorAudio.playFireSfx();
+  } else if (action === 'tp') queuedAbility = 0;
+  else if (action === 'phase') queuedAbility = 1;
+  else if (action === 'hypno') queuedAbility = 2;
+  else if (action === 'lure') queuedAbility = 3;
+  else if (action === 'ag') queuedAbility = 4;
+};
+touchActions.addEventListener('pointerdown', (e) => {
+  const btn = (e.target as HTMLElement).closest('button[data-action]') as HTMLButtonElement | null;
+  if (!btn) return;
+  e.preventDefault();
+  e.stopPropagation();
+  triggerTouchAction(btn.dataset.action!, true);
+});
+touchActions.addEventListener('pointerup', (e) => {
+  const btn = (e.target as HTMLElement).closest('button[data-action]') as HTMLButtonElement | null;
+  if (!btn) return;
+  triggerTouchAction(btn.dataset.action!, false);
+});
+touchActions.addEventListener('pointercancel', (e) => {
+  const btn = (e.target as HTMLElement).closest('button[data-action]') as HTMLButtonElement | null;
+  if (!btn) return;
+  triggerTouchAction(btn.dataset.action!, false);
+});
 
 const createJoin = lobby.querySelector('#createJoin') as HTMLFormElement;
 const roomView = lobby.querySelector('#roomView') as HTMLElement;
@@ -1166,14 +1379,18 @@ function animate(now: number): void {
   const forwardZ = -Math.cos(yaw);
   const rightX = Math.cos(yaw);
   const rightZ = -Math.sin(yaw);
-  const fInput = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-  const rInput = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+  const kbF = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+  const kbR = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+  const fInput = Math.max(-1, Math.min(1, kbF - joyY));
+  const rInput = Math.max(-1, Math.min(1, kbR + joyX));
   let moveX = fInput * forwardX + rInput * rightX;
   let moveZ = fInput * forwardZ + rInput * rightZ;
   const moveLen = Math.hypot(moveX, moveZ);
   if (moveLen > 1) { moveX /= moveLen; moveZ /= moveLen; }
-  const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
-  const moveY = (keys.has('Space') ? 1 : 0) - (keys.has('ControlLeft') || keys.has('ControlRight') || keys.has('KeyC') ? 1 : 0);
+  const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight') || joySprint || touchSprintToggle;
+  const moveY =
+    (keys.has('Space') || touchRiseHeld ? 1 : 0) -
+    (keys.has('ControlLeft') || keys.has('ControlRight') || keys.has('KeyC') || touchDescendHeld ? 1 : 0);
 
   let ghostWorldPos: THREE.Vector3 | null = null;
   let ghostAntiGravNow = false;
@@ -1420,7 +1637,7 @@ function animate(now: number): void {
       viewerYaw = yaw;
       viewerPitch = pitch;
       viewerMoving = me.status === 'ALIVE' && !isFrozen && moveLen > 0.05;
-      flashlightEnabled = me.role === 'survivor' && me.flashlightOn && !isInvisible;
+      flashlightEnabled = me.role === 'survivor' && me.flashlightOn && !isInvisible && localFlashlightToggle;
     }
 
     distToGhost = ghostWorldPos
@@ -1719,7 +1936,7 @@ function animate(now: number): void {
     viewerYaw = yaw;
     viewerPitch = pitch;
     viewerMoving = moveLen > 0.05;
-    flashlightEnabled = activeRole === 'survivor' && !localHiddenSpotId;
+    flashlightEnabled = activeRole === 'survivor' && !localHiddenSpotId && localFlashlightToggle;
     distToGhost = sObj.position.distanceTo(gObj.position);
 
     if (activeRole === 'survivor') {
@@ -2013,13 +2230,79 @@ function animate(now: number): void {
     abilityBar.innerHTML = nextAbilityHtml;
   }
 
+  // Toggle Touch HUD cleanly vs Desktop hotbar (hidden in lobby or when dead!)
+  const inPlayView = (online && me?.status !== 'DEAD') || soloMode;
+  const showTouchHud = touchControlsEnabled && inPlayView;
+  touchLayer.style.display = showTouchHud ? 'block' : 'none';
+  abilityBar.style.display = showTouchHud ? 'none' : inPlayView ? 'flex' : 'none';
+  if (showTouchHud) {
+    let nextTouchHtml = '';
+    if (role === 'survivor') {
+      const sClass = online && me?.survivorClass ? me.survivorClass : soloSurvivorRigKind;
+      const cd0 = online && me ? me.cooldowns[0] : soloSurvRadarCd;
+      const u0 = online && me ? me.usesLeft[0] : -1;
+      const clsLbl = sClass === 'tracker' ? 'RADAR' : sClass === 'medic' ? 'HEAL' : sClass === 'veil' ? 'VEIL' : 'FREEZE';
+      const elig = online && me?.abilityEligibility ? me.abilityEligibility : null;
+      const locked = Boolean(sClass !== 'tracker' && elig && !elig.eligible && cd0 <= 0);
+      const abSub =
+        sClass === 'tracker'
+          ? 'ON'
+          : cd0 > 0
+            ? `${Math.ceil(cd0)}s`
+            : locked
+              ? 'LOCK'
+              : u0 >= 0
+                ? `${u0} left`
+                : 'RDY';
+      const abClass = locked ? 'er-tbtn locked' : cd0 > 0 ? 'er-tbtn cooldown' : 'er-tbtn';
+      nextTouchHtml =
+        `<div class="er-touch-row">` +
+          `<button type="button" class="er-tbtn${localFlashlightToggle ? ' active' : ''}" data-action="light">LIGHT<small>${localFlashlightToggle ? 'ON' : 'OFF'}</small></button>` +
+          `<button type="button" class="er-tbtn${touchSprintToggle ? ' active' : ''}" data-action="sprint">RUN<small>${touchSprintToggle ? 'ON' : 'TAP'}</small></button>` +
+        `</div>` +
+        `<div class="er-touch-row">` +
+          `<button type="button" class="${abClass}" data-action="surv_ab">${clsLbl}<small>${abSub}</small></button>` +
+          `<button type="button" class="er-tbtn primary" data-action="interact">USE<small>F</small></button>` +
+        `</div>`;
+    } else {
+      const cd = online && me ? me.cooldowns : soloGhostCd;
+      const ul = online && me ? me.usesLeft : soloGhostUses;
+      const wCd = online && me ? me.weaponCooldown : soloWeaponCd;
+      const tSub = (c: number, u: number) => (c > 0 ? `${Math.ceil(c)}s` : u >= 0 ? `${u}` : 'RDY');
+      const agControls = ghostAntiGravNow
+        ? `<div class="er-touch-row">` +
+            `<button type="button" class="er-tbtn active" data-action="rise">RISE<small>▲</small></button>` +
+            `<button type="button" class="er-tbtn active" data-action="descend">DROP<small>▼</small></button>` +
+          `</div>`
+        : '';
+      nextTouchHtml =
+        agControls +
+        `<div class="er-touch-row">` +
+          `<button type="button" class="er-tbtn${cd[0] > 0 ? ' cooldown' : ''}" data-action="tp">TP<small>${tSub(cd[0], ul[0])}</small></button>` +
+          `<button type="button" class="er-tbtn${cd[1] > 0 ? ' cooldown' : ''}" data-action="phase">PHZ<small>${tSub(cd[1], ul[1])}</small></button>` +
+          `<button type="button" class="er-tbtn${cd[2] > 0 ? ' cooldown' : ''}" data-action="hypno">HYP<small>${tSub(cd[2], ul[2])}</small></button>` +
+        `</div>` +
+        `<div class="er-touch-row">` +
+          `<button type="button" class="er-tbtn${cd[3] > 0 ? ' cooldown' : ''}" data-action="lure">LUR<small>${tSub(cd[3], -1)}</small></button>` +
+          `<button type="button" class="er-tbtn${ghostAntiGravNow ? ' active' : cd[4] > 0 ? ' cooldown' : ''}" data-action="ag">AG<small>${ghostAntiGravNow ? 'ON' : tSub(cd[4], -1)}</small></button>` +
+          `<button type="button" class="er-tbtn${wCd > 0 ? ' cooldown' : ''}" data-action="interact">USE<small>F</small></button>` +
+          `<button type="button" class="er-tbtn primary" data-action="knife">KNIFE<small>${wCd > 0 ? wCd.toFixed(1) + 's' : 'HIT'}</small></button>` +
+        `</div>`;
+    }
+    if (nextTouchHtml !== lastTouchButtonsKey) {
+      lastTouchButtonsKey = nextTouchHtml;
+      touchActions.innerHTML = nextTouchHtml;
+    }
+  }
+
   renderer.render(scene, camera);
 }
 
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  applyGraphicsTier(gfxTier);
+  syncVisualViewport();
 });
 
 requestAnimationFrame(animate);
