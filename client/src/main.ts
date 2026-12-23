@@ -153,6 +153,7 @@ class HorrorAudio {
   private bgMusic: HTMLAudioElement;
   private ghostNearAudio: HTMLAudioElement;
   private ghostNearActive = false;
+  private ghostNearDucking = false;
   private lastGhostNearAt = -999;
   private bgMuted = false;
   private bgTargetVol = 0.34;
@@ -179,7 +180,7 @@ class HorrorAudio {
       this.bgMusic.pause();
       this.ghostNearAudio.pause();
     } else {
-      this.bgMusic.volume = this.bgTargetVol;
+      this.bgMusic.volume = this.getEffectiveBgVolume();
       void this.bgMusic.play().catch(() => { /* wait for next gesture */ });
     }
     return this.bgMuted;
@@ -193,6 +194,7 @@ class HorrorAudio {
   updateGhostProximity(dist: number, isActiveSurvivor: boolean, timeSec: number): void {
     if (!isActiveSurvivor || this.bgMuted) {
       this.ghostNearActive = false;
+      this.setGhostNearDucking(false);
       if (!this.ghostNearAudio.paused && !isActiveSurvivor) {
         this.ghostNearAudio.pause();
         this.ghostNearAudio.currentTime = 0;
@@ -206,8 +208,13 @@ class HorrorAudio {
 
     if (dist > EXIT_DIST) {
       this.ghostNearActive = false;
+      this.setGhostNearDucking(false);
       return;
     }
+
+    // Keep the duck active through the hysteresis band, then restore the BGM
+    // only after the Ghost has clearly moved away from the Survivor.
+    this.setGhostNearDucking(dist <= ENTER_DIST || this.ghostNearDucking);
 
     // Scale volume smoothly as Ghost closes in (0.32 at 14m -> 0.85 at <=3m)
     const closeness = Math.max(0, Math.min(1, 1 - (dist - 3) / 11));
@@ -229,18 +236,31 @@ class HorrorAudio {
 
   setBgVolume(vol: number): void {
     const clamped = Math.max(0, Math.min(1, vol));
-    if (Math.abs(clamped - this.bgTargetVol) < 0.01) return;
     this.bgTargetVol = clamped;
-    if (!this.bgMuted) {
-      this.bgMusic.volume += (clamped - this.bgMusic.volume) * 0.25;
-      if (Math.abs(this.bgMusic.volume - clamped) < 0.02) this.bgMusic.volume = clamped;
-    }
+    this.applyBgVolume();
+  }
+
+  private getEffectiveBgVolume(): number {
+    // Ghost proximity ducks the normal BGM target to 10% (a 90% reduction).
+    return this.ghostNearDucking ? this.bgTargetVol * 0.1 : this.bgTargetVol;
+  }
+
+  private applyBgVolume(): void {
+    if (this.bgMuted) return;
+    const target = this.getEffectiveBgVolume();
+    this.bgMusic.volume += (target - this.bgMusic.volume) * 0.25;
+    if (Math.abs(this.bgMusic.volume - target) < 0.01) this.bgMusic.volume = target;
+  }
+
+  private setGhostNearDucking(active: boolean): void {
+    this.ghostNearDucking = active;
+    this.applyBgVolume();
   }
 
   unlock(): void {
     // Always try starting looping horror background soundtrack on user gesture
     if (!this.bgMuted && this.bgMusic.paused) {
-      this.bgMusic.volume = this.bgTargetVol;
+      this.bgMusic.volume = this.getEffectiveBgVolume();
       void this.bgMusic.play().catch(() => { /* autoplay blocked until gesture */ });
     }
     if (this.unlocked) {
