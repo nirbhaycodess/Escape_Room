@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 /**
  * Single source of truth for character rig facing alignment.
@@ -673,6 +673,47 @@ function applyShadows(obj: THREE.Object3D): void {
   });
 }
 
+interface CharacterAccent {
+  update(timeSec: number, speed: number, activeAmount?: number): void;
+  dispose(): void;
+}
+
+/**
+ * Shared presentation layer for procedural Survivor rigs. It gives each class
+ * the same polished, readable finish as the Angel without adding a blocking
+ * asset request: a very subtle emissive foot ring that breathes while idle and
+ * reacts to that class's ability state.
+ */
+function createCharacterAccent(group: THREE.Group, colorHex: number, radius: number): CharacterAccent {
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.13,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.012, 6, 40), ringMat);
+  ring.name = 'character_idle_aura';
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.045;
+  group.add(ring);
+
+  return {
+    update(timeSec, speed, activeAmount = 0) {
+      const movement = Math.min(1, speed * 0.12);
+      const pulse = 1 + Math.sin(timeSec * (2.2 + movement * 4.0)) * (0.035 + activeAmount * 0.08);
+      ring.scale.set(pulse, pulse, 1);
+      ring.rotation.z = timeSec * (0.18 + activeAmount * 1.2);
+      ringMat.opacity = 0.1 + movement * 0.04 + activeAmount * 0.2;
+    },
+    dispose() {
+      ring.geometry.dispose();
+      ringMat.dispose();
+    },
+  };
+}
+
 // ---------- THE PALE NUN GHOST RIG (Upgraded 512px PBR + Lathe + Rippling Veil + Fresnel + Smoke!) ----------
 
 export function createNunGhostRig(): CharacterRig {
@@ -930,9 +971,31 @@ export function createNunGhostRig(): CharacterRig {
   };
 }
 
-// ---------- MEDIC ANGEL SURVIVOR RIG (GLB /models/medic_angel.glb + fallback + emerald heal VFX) ----------
+// ---------- MEDIC ANGEL SURVIVOR RIG (GLB /models/healer_angel.glb + fallback + emerald heal VFX) ----------
 
 const medicGltfLoader = new GLTFLoader();
+
+// Start the Angel request once and share the parsed result between the local
+// player, remote players, and replica rigs.  The procedural rig below remains
+// visible and animated while this request is in flight, so gameplay never
+// waits for the GLB upgrade.
+let medicAngelAssetPromise: Promise<GLTF | null> | null = null;
+function getMedicAngelAsset(): Promise<GLTF | null> {
+  if (medicAngelAssetPromise) return medicAngelAssetPromise;
+  medicAngelAssetPromise = new Promise<GLTF | null>((resolve) => {
+    medicGltfLoader.load(
+      '/models/healer_angel.glb',
+      (gltf) => resolve(gltf),
+      undefined,
+      () => resolve(null),
+    );
+  });
+  return medicAngelAssetPromise;
+}
+
+// Warm the browser cache as soon as the character module is loaded instead of
+// waiting until the first Medic is spawned.
+void getMedicAngelAsset();
 
 function createMedicFallback(): {
   root: THREE.Group;
@@ -989,7 +1052,7 @@ function createMedicFallback(): {
 }
 
 /**
- * Loads `/models/medic_angel.glb` with exact pivot binding for:
+ * Loads `/models/healer_angel.glb` with exact pivot binding for:
  * - `floating_segmented_halo`, `halo_segment0..11`
  * - `wing_base-1` / `wing_base1` + `outer_feather_*` / `inner_feather_*` / `mint_tip_*`
  * - `left_palm`, `right_palm`, `left_finger0..3`, `right_finger0..3`, `left_forearm`, `right_forearm`
@@ -1063,13 +1126,14 @@ export function createMedicAngelRig(): CharacterRig {
   let disposed = false;
   let glbApplied = false;
 
-  medicGltfLoader.load(
-    '/models/healer_angel.glb',
-    (gltf) => {
+  void getMedicAngelAsset().then((gltf) => {
+      if (!gltf) return;
       // Ignore late/duplicate GLB callbacks if rig was disposed or already populated
       if (disposed || glbApplied) return;
       glbApplied = true;
-      const model = gltf.scene;
+      // Each rig gets its own scene graph.  Re-parenting the cached source
+      // scene directly would make later Angel rigs steal it from earlier ones.
+      const model = gltf.scene.clone(true);
       // Normalize mid-air floating height (head top ~1.92m, tall wing tips ~2.45m, feet hovering at y~0.08)
       const scale = 0.82;
       const modelRoot = new THREE.Group();
@@ -1157,12 +1221,7 @@ export function createMedicAngelRig(): CharacterRig {
       prayerPivot = null;
       glowMats = collectedGlowMats;
       usingNewHealerGlb = true;
-    },
-    undefined,
-    () => {
-      // Safe fallback remains active if GLB fails to load
-    }
-  );
+    });
 
   const warmGoldFlare = new THREE.Color(0xfde047);
 
@@ -1617,6 +1676,7 @@ export function createTrackerPirateRig(): CharacterRig {
 
   applyShadows(bodyPivot);
   let radarFlare = 0;
+  const characterAccent = createCharacterAccent(group, 0x2dd4bf, 0.48);
 
   return {
     group,
@@ -1627,6 +1687,7 @@ export function createTrackerPirateRig(): CharacterRig {
           : optsOrTarget ?? null;
       const radarOn = Boolean(optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) && optsOrTarget.radarActive);
       radarFlare = THREE.MathUtils.lerp(radarFlare, radarOn ? 1.0 : 0.0, radarOn ? 0.25 : 0.08);
+      characterAccent.update(timeSec, speed, radarFlare);
 
       const swing = speed > 0.2 ? Math.sin(timeSec * 10) * 0.5 : 0;
       leftLegPivot.rotation.x = swing;
@@ -1658,6 +1719,11 @@ export function createTrackerPirateRig(): CharacterRig {
         radarRing.scale.set(sc, sc, 1);
         radarRingMat.opacity = (1 - cycle) * 0.65 * radarFlare;
       }
+    },
+    dispose() {
+      characterAccent.dispose();
+      radarRing.geometry.dispose();
+      radarRingMat.dispose();
     },
   };
 }
@@ -1954,12 +2020,14 @@ export function createVeilShinobiRig(): CharacterRig {
 
   applyShadows(bodyPivot);
   let veilAmount = 0;
+  const characterAccent = createCharacterAccent(group, 0x67e8f9, 0.45);
 
   return {
     group,
     updateAnimation(speed, timeSec, optsOrTarget) {
       const invis = Boolean(optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) && optsOrTarget.invisibleActive);
       veilAmount = THREE.MathUtils.lerp(veilAmount, invis ? 1.0 : 0.0, 0.14);
+      characterAccent.update(timeSec, speed, veilAmount);
 
       const swing = speed > 0.2 ? Math.sin(timeSec * 12) * 0.58 : 0;
       leftLegPivot.rotation.x = swing;
@@ -1979,6 +2047,11 @@ export function createVeilShinobiRig(): CharacterRig {
         puffMat.opacity = veilAmount * (0.45 + Math.sin(timeSec * 8) * 0.15);
         puffPoints.rotation.y = timeSec * 2.2;
       }
+    },
+    dispose() {
+      characterAccent.dispose();
+      puffGeo.dispose();
+      puffMat.dispose();
     },
   };
 }
@@ -2263,12 +2336,14 @@ export function createWardenRoboCatRig(): CharacterRig {
   let freezeFlare = 0;
   const goldEmissive = new THREE.Color(0x5c4200);
   const iceEmissive = new THREE.Color(0x38bdf8);
+  const characterAccent = createCharacterAccent(group, 0x38bdf8, 0.56);
 
   return {
     group,
     updateAnimation(speed, timeSec, optsOrTarget) {
       const freezing = Boolean(optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) && optsOrTarget.freezeActive);
       freezeFlare = THREE.MathUtils.lerp(freezeFlare, freezing ? 1.0 : 0.0, freezing ? 0.25 : 0.08);
+      characterAccent.update(timeSec, speed, freezeFlare);
 
       const bounce = speed > 0.2 ? Math.abs(Math.sin(timeSec * 10)) * 0.11 : Math.abs(Math.sin(timeSec * 2.4)) * 0.025;
       bodyPivot.position.y = bounce;
@@ -2293,6 +2368,13 @@ export function createWardenRoboCatRig(): CharacterRig {
         iceMat.opacity = freezeFlare * 0.9;
         icePoints.rotation.y = timeSec * 1.6;
       }
+    },
+    dispose() {
+      characterAccent.dispose();
+      iceGeo.dispose();
+      iceMat.dispose();
+      freezeRing.geometry.dispose();
+      freezeRingMat.dispose();
     },
   };
 }
