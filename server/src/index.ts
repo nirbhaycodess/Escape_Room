@@ -60,7 +60,7 @@ const MEDIC_HEAL_AMOUNT = 35;
 const MEDIC_HEAL_RADIUS = 5.5;
 const VEIL_NEAR_RANGE = 18.0;
 const WARDEN_FREEZE_RANGE = 18.0;
-const GHOST_IDS: GhostId[] = ['plush_doll', 'nun_phantom', 'wraith'];
+const GHOST_ID: GhostId = 'nun_phantom';
 const SURVIVOR_CLASSES: SurvivorClass[] = ['tracker', 'medic', 'veil', 'warden'];
 const GHOST_USE_WINDOW_MS = 60_000;
 const TELEPORT_TELEGRAPH_SEC = 0.6;
@@ -242,8 +242,6 @@ function assignRandomRolesAndKits(r: Room): void {
   if (eligible.length === 0) eligible = all;
 
   const ghostPlayer = eligible[crypto.randomInt(eligible.length)];
-  const ghostId = GHOST_IDS[crypto.randomInt(GHOST_IDS.length)];
-
   // Track recentGhostIds (most recent at end), capped to players.size - 1
   r.recentGhostIds = r.recentGhostIds.filter((pid) => pid !== ghostPlayer.id);
   r.recentGhostIds.push(ghostPlayer.id);
@@ -253,7 +251,7 @@ function assignRandomRolesAndKits(r: Room): void {
   }
 
   ghostPlayer.role = 'ghost';
-  ghostPlayer.ghostId = ghostId;
+  ghostPlayer.ghostId = GHOST_ID;
   ghostPlayer.survivorClass = null;
 
   const survivors = shuffle(all.filter((p) => p.id !== ghostPlayer.id));
@@ -357,7 +355,7 @@ function snapshot(r: Room): RoomSnapshot {
       }) =>
         maskLobby
           ? { ...p, role: null, ghostId: null, survivorClass: null }
-          : p
+          : { ...p, ghostId: p.role === 'ghost' ? GHOST_ID : null }
     ),
   };
 }

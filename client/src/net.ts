@@ -1,5 +1,15 @@
 import type { ClientMessage, PlayerInput, RoomSnapshot, ServerMessage } from '../../shared/protocol';
 
+function normalizeGhostIds(room: RoomSnapshot): RoomSnapshot {
+  return {
+    ...room,
+    players: room.players.map((player) => ({
+      ...player,
+      ghostId: player.role === 'ghost' ? 'nun_phantom' : null,
+    })),
+  };
+}
+
 export interface GhostAbilitySync {
   teleportCharges: number;
   teleportRechargeSeconds: number;
@@ -105,11 +115,12 @@ export class MatchClient {
           });
         }
       } else if (msg.type === 'SNAPSHOT') {
-        this.room = msg.room;
-        if (this.reconnectDetails && msg.room.players.some((player) => player.id === this.playerId)) {
-          this.reconnectDetails.code = msg.room.code;
+        const room = normalizeGhostIds(msg.room);
+        this.room = room;
+        if (this.reconnectDetails && room.players.some((player) => player.id === this.playerId)) {
+          this.reconnectDetails.code = room.code;
         }
-        this.onUpdate(msg.room);
+        this.onUpdate(room);
       } else {
         this.onError(msg.message);
       }

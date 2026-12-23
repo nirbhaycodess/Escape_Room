@@ -1,15 +1,12 @@
 import * as THREE from 'three';
 import './game.css';
 import { buildArena } from './arena';
-import { applyCorpsePose, createGhostRig, createMedicAngelRig, createNunGhostRig, createPlushGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, yawToModelRotationY, type CharacterRig } from './characters';
+import { applyCorpsePose, createMedicAngelRig, createNunGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, yawToModelRotationY, type CharacterRig } from './characters';
 import { MatchClient } from './net';
 import type { DeathRemains, GhostId, RoomSnapshot, SurvivorClass, WorldEvent } from '../../shared/protocol';
 
-const GHOST_LABELS: Record<GhostId, string> = {
-  plush_doll: 'Cursed Plush Doll',
-  nun_phantom: 'Demon Nun',
-  wraith: 'Wraith',
-};
+const GHOST_ID: GhostId = 'nun_phantom';
+const GHOST_LABEL = 'The Pale Nun';
 const SURVIVOR_LABELS: Record<SurvivorClass, string> = {
   tracker: 'Tracker (Pirate)',
   medic: 'Medic (Healer Angel)',
@@ -434,14 +431,6 @@ function createRigForSurvivorClass(kind: SurvivorClass): CharacterRig {
       : kind === 'tracker'
         ? createTrackerPirateRig()
         : createMedicAngelRig();
-}
-
-function createRigForGhostId(ghostId: GhostId): CharacterRig {
-  return ghostId === 'wraith'
-    ? createGhostRig()
-    : ghostId === 'plush_doll'
-      ? createPlushGhostRig()
-      : createNunGhostRig();
 }
 
 function disposeRigEntry(rig: CharacterRig): void {
@@ -1724,7 +1713,7 @@ function animate(now: number): void {
       if (me?.role === 'ghost') {
         bannerText.textContent = 'YOU ARE THE GHOST';
         bannerText.style.color = '#fb7185';
-        bannerSub.textContent = `${me.ghostId ? GHOST_LABELS[me.ghostId] : 'Ghost'} • Match starting…`;
+        bannerSub.textContent = `${GHOST_LABEL} • Match starting…`;
       } else if (me?.role === 'survivor') {
         bannerText.textContent = 'YOU ARE A SURVIVOR';
         bannerText.style.color = '#5eead4';
@@ -1744,7 +1733,7 @@ function animate(now: number): void {
         .filter((p) => p.role)
         .map((p) =>
           p.role === 'ghost'
-            ? `${p.name}: Ghost (${p.ghostId ? GHOST_LABELS[p.ghostId] : 'Unknown'})`
+            ? `${p.name}: Ghost (${GHOST_LABEL})`
             : `${p.name}: ${p.survivorClass ? SURVIVOR_LABELS[p.survivorClass] : 'Survivor'}`
         )
         .join('  •  ');
@@ -1793,8 +1782,7 @@ function animate(now: number): void {
       if (p.status === 'HIDDEN' && p.hiddenSpotId) occupiedSpots.add(p.hiddenSpotId);
 
       const sCls = p.survivorClass ?? 'warden';
-      const gId = p.ghostId ?? 'nun_phantom';
-      const rigKey = p.role === 'ghost' ? `ghost_${gId}` : `surv_${sCls}`;
+      const rigKey = p.role === 'ghost' ? `ghost_${GHOST_ID}` : `surv_${sCls}`;
       let entry = playerRigs.get(p.id);
       if (!entry || entry.key !== rigKey) {
         if (entry) {
@@ -1803,7 +1791,7 @@ function animate(now: number): void {
           entry.nameplate.material.dispose();
           scene.remove(entry.nameplate);
         }
-        const rig = p.role === 'ghost' ? createRigForGhostId(gId) : createRigForSurvivorClass(sCls);
+        const rig = p.role === 'ghost' ? createNunGhostRig() : createRigForSurvivorClass(sCls);
         scene.add(rig.group);
         const nameplate = createNameplate(p.name, p.role);
         entry = { rig, role: p.role, key: rigKey, nameplate };

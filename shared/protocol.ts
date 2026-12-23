@@ -1,5 +1,5 @@
 export type Role = 'survivor' | 'ghost';
-export type GhostId = 'plush_doll' | 'nun_phantom' | 'wraith';
+export type GhostId = 'nun_phantom';
 export type SurvivorClass = 'tracker' | 'medic' | 'veil' | 'warden';
 export type PlayerStatus = 'ALIVE' | 'HIDDEN' | 'DEAD' | 'ESCAPED';
 export type MatchPhase = 'LOBBY' | 'COUNTDOWN' | 'IN_MATCH' | 'END_SCREEN';
