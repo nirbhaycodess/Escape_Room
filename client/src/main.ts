@@ -1998,7 +1998,7 @@ function animate(now: number): void {
         pitch,
         sprint,
         abilitySlot: queuedAbility,
-        abilityTargetId: queuedAbility === 0 || queuedAbility === 1 ? getGhostAbilityTargetId() : null,
+        abilityTargetId: queuedAbility === 1 ? getGhostAbilityTargetId() : null,
         castReplica: queuedReplica,
         fire: queuedFire,
         interact: queuedInteract,
@@ -2236,10 +2236,16 @@ function animate(now: number): void {
       } else if (activeRole === 'ghost') {
         if (queuedAbility === 0 && soloTeleportHistory.length < 2 && !soloTeleportTarget) {
           soloTeleportHistory.push(soloClock);
-          soloTeleportTarget = { x: sState.x, y: sState.y, z: sState.z };
+          const ang = Math.atan2(gState.z - sState.z, gState.x - sState.x);
+          const lx = sState.x + Math.cos(ang) * 2.0;
+          const lz = sState.z + Math.sin(ang) * 2.0;
+          const safe = !isPointBlockedBySolid(lx, sState.y + 1.0, lz, localOpenDoors);
+          const tx = safe ? lx : sState.x;
+          const tz = safe ? lz : sState.z;
+          soloTeleportTarget = { x: tx, y: sState.y, z: tz };
           soloTeleportPendingUntil = soloClock + 0.6;
-          soloEvents.push({ kind: 'teleport_warn', id: `tp_${soloClock}`, x: sState.x, y: sState.y, z: sState.z, until: soloClock + 0.85 });
-          pushSoloNotice('Teleporting to Survivor…', 1.4);
+          soloEvents.push({ kind: 'teleport_warn', id: `tp_${soloClock}`, x: tx, y: sState.y, z: tz, until: soloClock + 0.85 });
+          pushSoloNotice('Teleporting 2m from Survivor…', 1.4);
         } else if (queuedAbility === 1 && soloHypnotizeHistory.length < 2) {
           soloHypnotizeHistory.push(soloClock);
           soloGhostUses[1] = Math.max(0, 2 - soloHypnotizeHistory.length);
@@ -2682,7 +2688,7 @@ function animate(now: number): void {
       `</div>`;
     nextAbilityHtml =
       ghostCard('LMB', 'Knife / Scythe Strike', 'Face a Survivor up close and strike (25 HP / hit, 4 hits to kill).', online && me ? me.weaponCooldown : soloWeaponCd, -1, '#fb7185') +
-      ghostCard('1', 'Survivor Teleport', 'Teleport to a Survivor\'s position (max 2 per 60s).', tpRecharge, tpCharges, '#a855f7') +
+      ghostCard('1', 'Survivor Teleport', 'Teleport 2m from the nearest Survivor anywhere (max 2 per 60s).', tpRecharge, tpCharges, '#a855f7') +
       ghostCard('2', 'Hypnotize Survivor', 'Aim at a Survivor to hypnotize them (max 2 per 60s).', hypRecharge, hypCharges, '#e879f9') +
       `<div class="er-ability-card"><b>WASD / Left Stick — Move (1.5x Speed)</b><span>Charges: ∞ • Recharge: —</span><small>Move the Ghost at Predatory Speed.</small></div>` +
       `<div class="er-ability-card"><b>F — Inspect / Open Locker</b><span>Charges: ∞ • Recharge: —</span><small>Inspect or open a nearby locker/hiding spot.</small></div>`;

@@ -725,6 +725,46 @@ function handleSurvivorAbility(r: Room, p: Player, gs: Player[], ss: Player[]): 
   }
 }
 
+function findTeleportLandingNear(
+  r: Room,
+  ghost: Player,
+  target: Player
+): { x: number; y: number; z: number } {
+  const baseAngle = Math.hypot(ghost.x - target.x, ghost.z - target.z) > 0.25
+    ? Math.atan2(ghost.z - target.z, ghost.x - target.x)
+    : Math.atan2(-Math.cos(target.yaw), -Math.sin(target.yaw));
+  const offsets = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8];
+  const stepAngle = (Math.PI * 2) / 16;
+
+  // Prefer 2.0m away with clear line of sight to the Survivor
+  for (const requireLOS of [true, false]) {
+    for (const radius of [2.0, 1.65, 1.35]) {
+      for (const k of offsets) {
+        const ang = baseAngle + k * stepAngle;
+        const cx = target.x + Math.cos(ang) * radius;
+        const cz = target.z + Math.sin(ang) * radius;
+        if (Math.abs(cx) > 19.0 || Math.abs(cz) > 15.0) continue;
+        const cy = getSupportHeight(cx, cz, target.y, GHOST_RADIUS);
+        if (Math.abs(cy - target.y) > 1.4) continue;
+        if (
+          isPointBlockedBySolid(cx, cy + 1.0, cz, r.openDoors) ||
+          isPointBlockedBySolid(cx, cy + 1.7, cz, r.openDoors)
+        ) {
+          continue;
+        }
+        if (
+          requireLOS &&
+          !hasLineOfSight(cx, cy + 1.2, cz, target.x, target.y + 1.2, target.z, r.openDoors)
+        ) {
+          continue;
+        }
+        return { x: cx, y: cy, z: cz };
+      }
+    }
+  }
+  return { x: target.x, y: target.y, z: target.z };
+}
+
 function handleGhostAbility(r: Room, p: Player, slot: 0 | 1, ss: Player[]): void {
   if (p.frozenUntil > r.timeSec) {
     setAbilityFeedback(r, p.id, slot === 0 ? 'teleport' : 'hypnotize', false, 'FROZEN', 'Ghost is frozen.');
@@ -733,8 +773,8 @@ function handleGhostAbility(r: Room, p: Player, slot: 0 | 1, ss: Player[]): void
 
   const nowMs = Math.round(r.timeSec * 1000);
   updateGhostRollingState(p, nowMs);
-  const target = ss.find((s) => s.id === p.input.abilityTargetId) ?? null;
 
+  // Slot 0: Survivor Teleport — no aim required, works from anywhere, lands 2m from nearest Survivor!
   if (slot === 0) {
     if (p.teleportPendingUntil > r.timeSec) {
       setAbilityFeedback(r, p.id, 'teleport', false, 'CAST_IN_PROGRESS', 'Survivor Teleport is already arriving.');
@@ -744,38 +784,38 @@ function handleGhostAbility(r: Room, p: Player, slot: 0 | 1, ss: Player[]): void
       setAbilityFeedback(r, p.id, 'teleport', false, 'ROLLING_LIMIT', 'Survivor Teleport is recharging; max 2 uses per 60s.');
       return;
     }
-    if (!target || (target.status !== 'ALIVE' && target.status !== 'HIDDEN') || target.invisibleUntil > r.timeSec) {
-      setAbilityFeedback(r, p.id, 'teleport', false, 'INVALID_TARGET', 'Select a visible Survivor before teleporting.');
+    const eligible = ss.filter((s) => s.status === 'ALIVE' || s.status === 'HIDDEN');
+    if (eligible.length === 0) {
+      setAbilityFeedback(r, p.id, 'teleport', false, 'INVALID_TARGET', 'No living Survivors left to teleport to.');
       return;
     }
-    const teleportLook = lookVector(p.yaw, p.pitch);
-    const teleportDx = target.x - p.x;
-    const teleportDy = target.y + 1.0 - (p.y + GHOST_EYE_HEIGHT);
-    const teleportDz = target.z - p.z;
-    const teleportDist = Math.hypot(teleportDx, teleportDy, teleportDz);
-    const teleportDot = teleportDist > 0.01
-      ? (teleportDx * teleportLook.x + teleportDy * teleportLook.y + teleportDz * teleportLook.z) / teleportDist
-      : -1;
-    if (teleportDist > 45.0 || teleportDot < 0.38) {
-      setAbilityFeedback(r, p.id, 'teleport', false, 'INVALID_TARGET', 'Aim at the Survivor you want to teleport to.');
-      return;
-    }
+    const visibleAlive = eligible.filter((s) => s.status === 'ALIVE' && s.invisibleUntil <= r.timeSec);
+    const pool = visibleAlive.length > 0 ? visibleAlive : eligible;
+    pool.sort(
+      (a, b) =>
+        Math.hypot(a.x - p.x, a.y - p.y, a.z - p.z) -
+        Math.hypot(b.x - p.x, b.y - p.y, b.z - p.z)
+    );
+    const nearest = pool[0];
+    const landing = findTeleportLandingNear(r, p, nearest);
 
     p.teleportUses.push(nowMs);
-    p.teleportTarget = { x: target.x, y: target.y, z: target.z };
+    p.teleportTarget = landing;
     p.teleportPendingUntil = r.timeSec + TELEPORT_TELEGRAPH_SEC;
     updateGhostRollingState(p, nowMs);
     r.events.push({
       kind: 'teleport_warn',
       id: crypto.randomUUID().slice(0, 6),
-      x: target.x,
-      y: target.y,
-      z: target.z,
+      x: landing.x,
+      y: landing.y,
+      z: landing.z,
       until: r.timeSec + TELEPORT_TELEGRAPH_SEC + 0.25,
     });
-    setAbilityFeedback(r, p.id, 'teleport', true, 'TELEPORT_QUEUED', `Teleporting to ${target.name}…`);
+    setAbilityFeedback(r, p.id, 'teleport', true, 'TELEPORT_QUEUED', `Teleporting near ${nearest.name}…`);
     return;
   }
+
+  const target = ss.find((s) => s.id === p.input.abilityTargetId) ?? null;
 
   if (p.hypnotizeUses.length >= 2) {
     setAbilityFeedback(r, p.id, 'hypnotize', false, 'ROLLING_LIMIT', 'Hypnotize Survivor is recharging; max 2 uses per 60s.');
