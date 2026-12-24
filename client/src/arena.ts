@@ -4,11 +4,9 @@ import {
   BUILDING_HALF_D,
   BUILDING_HALF_W,
   DOORS,
-  ESCAPE_DOOR_DEFS,
   FLOOR_OPENINGS,
   FLOOR_SLABS,
   HIDING_SPOTS,
-  KEY_SPAWNS,
   LIGHT_FIXTURES,
   ROOF_Y,
   STAIRS,
@@ -1697,53 +1695,68 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     }
   }
 
-  // ---- 14. COLLECTIBLE KEYS, HIDDEN ESCAPE DOORS & ABILITY FX ----
+  // ---- 14. DYNAMIC SINGLE KEY, HIDDEN ESCAPE DOOR & ABILITY FX ----
   const keyMeshes = new Map<string, THREE.Group>();
   const goldKeyMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
   const keyGlowMat = new THREE.MeshBasicMaterial({ color: 0xfde68a, transparent: true, opacity: 0.25, side: THREE.DoubleSide });
-  for (const ks of KEY_SPAWNS) {
-    const g = new THREE.Group();
-    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.56, 0.08), goldKeyMat);
-    const bow = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.04, 6, 12), goldKeyMat);
-    bow.position.y = 0.28;
-    const bit = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.09, 0.06), goldKeyMat);
-    bit.position.set(0.09, -0.2, 0);
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.44, 16), keyGlowMat);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = -0.82;
-    g.add(shaft, bow, bit, ring);
-    g.position.set(ks.x, ks.y + 0.95, ks.z);
-    scene.add(g);
-    keyMeshes.set(ks.id, g);
+  const keyShaftGeo = new THREE.BoxGeometry(0.08, 0.56, 0.08);
+  const keyBowGeo = new THREE.TorusGeometry(0.14, 0.04, 6, 12);
+  const keyBitGeo = new THREE.BoxGeometry(0.18, 0.09, 0.06);
+  const keyRingGeo = new THREE.RingGeometry(0.32, 0.44, 16);
+
+  function ensureKeyMesh(k: KeySnapshot): THREE.Group {
+    let g = keyMeshes.get(k.id);
+    if (!g) {
+      g = new THREE.Group();
+      const shaft = new THREE.Mesh(keyShaftGeo, goldKeyMat);
+      const bow = new THREE.Mesh(keyBowGeo, goldKeyMat);
+      bow.position.y = 0.28;
+      const bit = new THREE.Mesh(keyBitGeo, goldKeyMat);
+      bit.position.set(0.09, -0.2, 0);
+      const ring = new THREE.Mesh(keyRingGeo, keyGlowMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = -0.82;
+      g.add(shaft, bow, bit, ring);
+      scene.add(g);
+      keyMeshes.set(k.id, g);
+    }
+    return g;
   }
 
   const escapeDoorVisuals = new Map<string, { group: THREE.Group; panel: THREE.Mesh; shimmer: THREE.MeshBasicMaterial; portal: THREE.Mesh }>();
-  for (const ed of ESCAPE_DOOR_DEFS) {
-    const g = new THREE.Group();
-    g.position.set(ed.x, ed.y, ed.z);
-    g.rotation.y = ed.yaw;
-    // Concealed false bookshelf/stone panel covering a secret glowing exit frame
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(2.1, 2.7, 0.22), darkWoodMat);
-    panel.position.set(0, 1.35, 0);
-    g.add(panel);
-    const shimmer = new THREE.MeshBasicMaterial({
-      color: 0x34d399,
-      transparent: true,
-      opacity: 0.0,
-      side: THREE.DoubleSide,
-    });
-    const frameGlow = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 2.9), shimmer);
-    frameGlow.position.set(0, 1.42, 0.14);
-    g.add(frameGlow);
-    const portal = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.9, 2.55),
-      new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.72, side: THREE.DoubleSide })
-    );
-    portal.position.set(0, 1.3, 0.04);
-    portal.visible = false;
-    g.add(portal);
-    scene.add(g);
-    escapeDoorVisuals.set(ed.id, { group: g, panel, shimmer, portal });
+  const escPanelGeo = new THREE.BoxGeometry(2.1, 2.7, 0.22);
+  const escFrameGeo = new THREE.PlaneGeometry(2.3, 2.9);
+  const escPortalGeo = new THREE.PlaneGeometry(1.9, 2.55);
+  const escPortalMat = new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.72, side: THREE.DoubleSide });
+
+  function ensureEscapeDoorVisual(ed: EscapeDoorSnapshot) {
+    let vis = escapeDoorVisuals.get(ed.id);
+    if (!vis) {
+      const g = new THREE.Group();
+      g.position.set(ed.x, ed.y, ed.z);
+      g.rotation.y = ed.yaw;
+      // Concealed false bookshelf/wall panel covering a secret glowing exit frame
+      const panel = new THREE.Mesh(escPanelGeo, darkWoodMat);
+      panel.position.set(0, 1.35, 0);
+      g.add(panel);
+      const shimmer = new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        transparent: true,
+        opacity: 0.0,
+        side: THREE.DoubleSide,
+      });
+      const frameGlow = new THREE.Mesh(escFrameGeo, shimmer);
+      frameGlow.position.set(0, 1.42, 0.14);
+      g.add(frameGlow);
+      const portal = new THREE.Mesh(escPortalGeo, escPortalMat);
+      portal.position.set(0, 1.3, 0.04);
+      portal.visible = false;
+      g.add(portal);
+      scene.add(g);
+      vis = { group: g, panel, shimmer, portal };
+      escapeDoorVisuals.set(ed.id, vis);
+    }
+    return vis;
   }
 
   // Pooled spectral projectile meshes + event FX meshes
@@ -1767,21 +1780,31 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     projectiles: ProjectileSnapshot[],
     events: WorldEvent[]
   ): void {
-    // Keys bob & rotate
+    // Only show the active rolled key (including updated dropped coordinates!)
+    const activeKeyIds = new Set<string>();
     for (const k of keys) {
-      const m = keyMeshes.get(k.id);
-      if (!m) continue;
+      activeKeyIds.add(k.id);
+      const m = ensureKeyMesh(k);
       m.visible = !k.pickedUpBy;
       if (m.visible) {
-        m.position.y = k.y + 0.95 + Math.sin(timeSec * 3.0 + k.x) * 0.14;
+        m.position.set(k.x, k.y + 0.95 + Math.sin(timeSec * 3.0 + k.x) * 0.14, k.z);
         m.rotation.y = timeSec * 1.8;
       }
     }
+    for (const [id, m] of keyMeshes) {
+      if (!activeKeyIds.has(id)) {
+        m.visible = false;
+      }
+    }
 
-    // Hidden Escape Doors shimmer softly when approached (stronger with a Key!)
+    // Only show the active rolled hidden escape door (ghost only receives it once unlocked!)
+    const activeDoorIds = new Set<string>();
     for (const ed of escapeDoors) {
-      const vis = escapeDoorVisuals.get(ed.id);
-      if (!vis) continue;
+      activeDoorIds.add(ed.id);
+      const vis = ensureEscapeDoorVisual(ed);
+      vis.group.visible = true;
+      vis.group.position.set(ed.x, ed.y, ed.z);
+      vis.group.rotation.y = ed.yaw;
       const dist = Math.hypot(viewerPos.x - ed.x, viewerPos.z - ed.z) + Math.abs(viewerPos.y - ed.y) * 0.8;
       if (ed.unlocked) {
         vis.panel.position.x = THREE.MathUtils.lerp(vis.panel.position.x, -1.9, 0.12);
@@ -1790,9 +1813,14 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
       } else {
         vis.panel.position.x = 0;
         vis.portal.visible = false;
-        const maxShow = viewerHasKey ? 9.0 : 4.2;
-        const targetOp = dist < maxShow ? (viewerHasKey ? 0.36 : 0.12) * (1 - dist / maxShow) : 0;
+        const maxShow = viewerHasKey ? 9.5 : 4.2;
+        const targetOp = dist < maxShow ? (viewerHasKey ? 0.38 : 0.12) * (1 - dist / maxShow) : 0;
         vis.shimmer.opacity = targetOp * (0.75 + Math.sin(timeSec * 5) * 0.25);
+      }
+    }
+    for (const [id, vis] of escapeDoorVisuals) {
+      if (!activeDoorIds.has(id)) {
+        vis.group.visible = false;
       }
     }
 

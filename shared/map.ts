@@ -163,17 +163,30 @@ export interface EscapeDoorDef {
   floor: FloorIndex;
 }
 
-// 3 Antique Keys hidden across the 5-floor mansion
+// 12 concealed Antique Key candidate spots across all 5 floors (1 chosen randomly per match)
 export const KEY_SPAWNS: KeySpawnDef[] = [
-  { id: 'key_f1_library', label: 'Library Key', x: -12.8, y: 4.0, z: 12.6, floor: 1 },
-  { id: 'key_f2_or', label: 'Surgical Key', x: 16.8, y: 8.0, z: -12.2, floor: 2 },
-  { id: 'key_f4_sanctum', label: 'Sanctum Key', x: -2.4, y: 16.0, z: -11.6, floor: 4 },
+  { id: 'key_f0_foyer', label: 'Foyer Cabinet Key', x: -8.2, y: 0.0, z: 12.6, floor: 0 },
+  { id: 'key_f0_kitchen', label: 'Kitchen Pantry Key', x: -13.2, y: 0.0, z: -11.8, floor: 0 },
+  { id: 'key_f0_morgue', label: 'Morgue Drawer Key', x: 13.4, y: 0.0, z: -11.4, floor: 0 },
+  { id: 'key_f1_library', label: 'Library Shelf Key', x: -12.8, y: 4.0, z: 12.6, floor: 1 },
+  { id: 'key_f1_suite', label: 'East Suite Key', x: 12.4, y: 4.0, z: -12.0, floor: 1 },
+  { id: 'key_f1_hall', label: 'West Alcove Key', x: -12.6, y: 4.0, z: -11.6, floor: 1 },
+  { id: 'key_f2_or', label: 'Surgical Tray Key', x: 16.8, y: 8.0, z: -12.2, floor: 2 },
+  { id: 'key_f2_ward', label: 'Ward Corner Key', x: -12.6, y: 8.0, z: -12.0, floor: 2 },
+  { id: 'key_f3_lab', label: 'Attic Lab Key', x: -12.4, y: 12.0, z: 12.2, floor: 3 },
+  { id: 'key_f3_archive', label: 'Archive Desk Key', x: 12.8, y: 12.0, z: 12.0, floor: 3 },
+  { id: 'key_f4_sanctum', label: 'Sanctum Altar Key', x: -2.4, y: 16.0, z: -11.6, floor: 4 },
+  { id: 'key_f4_belfry', label: 'Belfry Cell Key', x: 12.2, y: 16.0, z: -11.8, floor: 4 },
 ];
 
-// 2 Hidden Escape Doors concealed behind bookshelves / false wall panels
+// 6 concealed Hidden Escape Door candidate panels across all 5 floors (1 chosen randomly per match)
 export const ESCAPE_DOOR_DEFS: EscapeDoorDef[] = [
-  { id: 'esc_f0_vault', label: 'Cold Vault False Wall', x: 3.4, y: 0.0, z: -15.35, yaw: Math.PI, floor: 0 },
-  { id: 'esc_f3_archive', label: 'Archive Secret Door', x: 3.6, y: 12.0, z: -15.35, yaw: Math.PI, floor: 3 },
+  { id: 'esc_f0_vault', label: 'Cold Vault False Wall', x: 3.4, y: 0.0, z: -15.35, yaw: 0, floor: 0 },
+  { id: 'esc_f0_service', label: 'West Service Panel', x: -12.4, y: 0.0, z: -15.35, yaw: 0, floor: 0 },
+  { id: 'esc_f1_panel', label: 'Gallery False Wall', x: 3.6, y: 4.0, z: -15.35, yaw: 0, floor: 1 },
+  { id: 'esc_f2_shutter', label: 'Ward Shuttered Door', x: -3.6, y: 8.0, z: -15.35, yaw: 0, floor: 2 },
+  { id: 'esc_f3_archive', label: 'Archive Secret Door', x: 3.6, y: 12.0, z: -15.35, yaw: 0, floor: 3 },
+  { id: 'esc_f4_hatch', label: 'Belfry Sealed Door', x: -3.6, y: 16.0, z: -15.35, yaw: 0, floor: 4 },
 ];
 
 export const SURVIVOR_SPAWNS: SpawnPoint[] = [

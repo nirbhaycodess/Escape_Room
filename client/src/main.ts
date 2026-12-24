@@ -1836,16 +1836,22 @@ function animate(now: number): void {
     } else if (latestRoom.phase === 'END_SCREEN') {
       lobby.style.display = 'none';
       matchBanner.style.display = 'block';
-      bannerText.textContent = latestRoom.winner === 'GHOST' ? 'GHOST WINS' : 'SURVIVORS WIN';
-      bannerText.style.color = latestRoom.winner === 'GHOST' ? '#fb7185' : '#5eead4';
-      bannerSub.textContent = latestRoom.players
-        .filter((p) => p.role)
-        .map((p) =>
-          p.role === 'ghost'
-            ? `${p.name}: Ghost (${GHOST_LABEL})`
-            : `${p.name}: ${p.survivorClass ? SURVIVOR_LABELS[p.survivorClass] : 'Survivor'}`
-        )
-        .join('  •  ');
+      const outcome = latestRoom.escapeDoor?.matchOutcome;
+      const ghostWon = outcome === 'GHOST_WINS' || latestRoom.winner === 'GHOST';
+      bannerText.textContent = ghostWon ? 'GHOST WINS' : 'SURVIVORS WIN';
+      bannerText.style.color = ghostWon ? '#fb7185' : '#5eead4';
+      const reasonLine = latestRoom.escapeDoor?.winReason ? `${latestRoom.escapeDoor.winReason}\n` : '';
+      bannerSub.style.whiteSpace = 'pre-line';
+      bannerSub.textContent =
+        reasonLine +
+        latestRoom.players
+          .filter((p) => p.role)
+          .map((p) =>
+            p.role === 'ghost'
+              ? `${p.name}: Ghost (${GHOST_LABEL})`
+              : `${p.name}: ${p.survivorClass ? SURVIVOR_LABELS[p.survivorClass] : 'Survivor'} [${p.status}]`
+          )
+          .join('  •  ');
       restartBtn.style.display = latestRoom.hostId === network.playerId ? 'inline-block' : 'none';
       if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
     } else {
@@ -2078,15 +2084,45 @@ function animate(now: number): void {
       ? Math.hypot(viewerX - ghostWorldPos.x, viewerY - ghostWorldPos.y, viewerZ - ghostWorldPos.z)
       : 999;
 
-    // Update HP & Key bar for Survivors
-    if (me.role === 'survivor') {
+    // Update HP & Objective Badge strictly for Survivors (Ghost never gets objective coordinates!)
+    if (me.role === 'survivor' && latestRoom) {
       const maxHp = me.maxHp || 100;
       hpWrap.style.display = 'flex';
-      hpLabel.textContent = me.status === 'DEAD' ? 'DEAD (SPECTATING)' : `HP ${Math.round(me.hp)}/${maxHp}`;
+      hpLabel.textContent =
+        me.status === 'ESCAPED'
+          ? 'ESCAPED!'
+          : me.status === 'DEAD'
+            ? 'DEAD'
+            : `HP ${Math.round(me.hp)}/${maxHp}`;
       hpFill.style.width = `${Math.max(0, Math.min(100, (me.hp / maxHp) * 100))}%`;
-      hpFill.style.background = me.hp > 60 ? '#10b981' : me.hp >= 50 ? '#f59e0b' : '#ef4444';
-      keyBadge.textContent = me.hasKey ? 'KEY: HELD' : 'KEY: —';
-      keyBadge.style.color = me.hasKey ? '#fbbf24' : '#64748b';
+      hpFill.style.background =
+        me.status === 'ESCAPED' ? '#38bdf8' : me.hp > 60 ? '#10b981' : me.hp >= 50 ? '#f59e0b' : '#ef4444';
+
+      const survTotal = latestRoom.players.filter((p) => p.role === 'survivor').length;
+      const edState = latestRoom.escapeDoor;
+      const ks = latestRoom.keyState;
+      const escapedCount = edState?.escapedIds.length ?? 0;
+      if (edState?.unlocked) {
+        const timerSec = edState.extractionEndsAt !== null
+          ? Math.max(0, Math.ceil(edState.extractionEndsAt - serverTime))
+          : null;
+        keyBadge.textContent = timerSec !== null
+          ? `ESCAPE! ${escapedCount}/${survTotal} • ${timerSec}s`
+          : `DOOR UNLOCKED — ESCAPE! (${escapedCount}/${survTotal})`;
+        keyBadge.style.color = '#34d399';
+      } else if (me.hasKey) {
+        keyBadge.textContent = 'KEY: HELD — FIND DOOR';
+        keyBadge.style.color = '#fbbf24';
+      } else if (ks?.pickedUp) {
+        keyBadge.textContent = 'KEY: TEAMMATE';
+        keyBadge.style.color = '#fcd34d';
+      } else if (ks?.droppedAt) {
+        keyBadge.textContent = `KEY DROPPED (F${ks.droppedAt.floor})`;
+        keyBadge.style.color = '#f97316';
+      } else {
+        keyBadge.textContent = 'FIND THE 1 KEY';
+        keyBadge.style.color = '#cbd5e1';
+      }
     } else {
       hpWrap.style.display = 'none';
     }
@@ -2571,12 +2607,13 @@ function animate(now: number): void {
     }
   }
 
-  // Server / Solo Notice Banner (with emerald HUD heal confirmation!)
+  // Server / Solo Notice Banner (private per-player ability notices never leak to other players!)
   const healedMeOnline = Boolean(online && me && latestRoom && latestRoom.healPulseUntil > serverTime && latestRoom.lastHealedIds.includes(me.id));
+  const myPrivateNotice = online && me?.privateNotice && serverTime < me.privateNoticeUntil ? me.privateNotice : '';
   const nextNotice = healedMeOnline
     ? 'HEALED +35 HP! (Medic Aura)'
     : online
-      ? (latestRoom?.notice ?? '')
+      ? (myPrivateNotice || (latestRoom?.notice ?? ''))
       : (soloClock < soloNoticeUntil ? soloNotice : '');
   if (nextNotice !== lastNoticeText) {
     lastNoticeText = nextNotice;

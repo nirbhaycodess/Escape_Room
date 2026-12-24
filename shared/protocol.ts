@@ -104,6 +104,8 @@ export interface PlayerSnapshot {
   radarPulseUntil: number;
   replicaCooldown: number;
   replicaExpiresAt: number;
+  privateNotice: string | null;
+  privateNoticeUntil: number;
 }
 
 export type GhostAbilityAction = 'teleport' | 'hypnotize' | 'knife' | 'replica' | 'unknown';
@@ -115,6 +117,31 @@ export interface AbilityFeedback {
   reason: string;
   message: string;
   at: number;
+}
+
+export type EscapeMode = 'ALL_ALIVE_OR_TIMER' | 'ALL_ALIVE_STRICT';
+export type MatchOutcome = 'GHOST_WINS' | 'SURVIVORS_WIN' | null;
+
+export interface DroppedKeyPos {
+  x: number;
+  y: number;
+  z: number;
+  floor: number;
+}
+
+export interface KeyStateSnapshot {
+  pickedUp: boolean;
+  holderId: string | null;
+  droppedAt: DroppedKeyPos | null;
+}
+
+export interface EscapeDoorStateSnapshot {
+  unlocked: boolean;
+  unlockedBy: string | null;
+  escapedIds: string[];
+  extractionEndsAt: number | null;
+  matchOutcome: MatchOutcome;
+  winReason: string | null;
 }
 
 export interface KeySnapshot {
@@ -171,6 +198,8 @@ export interface RoomSnapshot {
   openDoors: string[];
   keys: KeySnapshot[];
   escapeDoors: EscapeDoorSnapshot[];
+  keyState: KeyStateSnapshot;
+  escapeDoor: EscapeDoorStateSnapshot;
   projectiles: ProjectileSnapshot[];
   events: WorldEvent[];
   healPulseUntil: number;

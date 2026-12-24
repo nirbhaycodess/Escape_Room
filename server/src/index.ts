@@ -7,9 +7,12 @@ import type {
   ClientMessage,
   DecoyReplica,
   DeathRemains,
+  DroppedKeyPos,
   EscapeDoorSnapshot,
+  EscapeMode,
   GhostId,
   KeySnapshot,
+  MatchOutcome,
   MatchPhase,
   PlayerInput,
   PlayerSnapshot,
@@ -40,6 +43,7 @@ import {
   SURVIVOR_SPAWNS,
   findNearestDoor,
   findNearestHidingSpot,
+  getFloorFromY,
   getSupportHeight,
   hasLineOfSight,
   isPointBlockedBySolid,
@@ -60,6 +64,8 @@ const MEDIC_HEAL_AMOUNT = 35;
 const MEDIC_HEAL_RADIUS = 5.5;
 const VEIL_NEAR_RANGE = 18.0;
 const WARDEN_FREEZE_RANGE = 18.0;
+const ESCAPE_MODE: EscapeMode = 'ALL_ALIVE_OR_TIMER'; // 'ALL_ALIVE_OR_TIMER' | 'ALL_ALIVE_STRICT'
+const EXTRACTION_WINDOW_SEC = 28.0;
 const GHOST_ID: GhostId = 'nun_phantom';
 const SURVIVOR_CLASSES: SurvivorClass[] = ['tracker', 'medic', 'veil', 'warden'];
 const GHOST_USE_WINDOW_MS = 60_000;
@@ -112,6 +118,15 @@ type Room = {
   openDoors: Set<string>;
   keys: KeySnapshot[];
   escapeDoors: EscapeDoorSnapshot[];
+  lastKeySpawnId: string | null;
+  lastEscapeDoorId: string | null;
+  keyHolderId: string | null;
+  droppedKey: DroppedKeyPos | null;
+  doorUnlockedBy: string | null;
+  escapedIds: string[];
+  extractionEndsAt: number | null;
+  matchOutcome: MatchOutcome;
+  winReason: string | null;
   projectiles: ServerProjectile[];
   remains: DeathRemains[];
   events: WorldEvent[];
@@ -166,6 +181,12 @@ function pushNotice(r: Room, text: string, duration = 2.8) {
   r.noticeUntil = r.timeSec + duration;
 }
 
+/** Private per-player notification (only delivered to that player's WebSocket). */
+function pushPlayerNotice(r: Room, p: Player, text: string, duration = 2.0) {
+  p.privateNotice = text;
+  p.privateNoticeUntil = r.timeSec + duration;
+}
+
 function setAbilityFeedback(
   r: Room,
   actorId: string,
@@ -182,7 +203,11 @@ function setAbilityFeedback(
     message,
     at: Number(r.timeSec.toFixed(2)),
   };
-  if (!accepted) pushNotice(r, message, 1.8);
+  // Notify ONLY the player who tapped the ability — never broadcast to the whole room!
+  if (!accepted) {
+    const actor = r.players.get(actorId);
+    if (actor) pushPlayerNotice(r, actor, message, 1.8);
+  }
 }
 
 function pruneRollingUses(uses: number[], nowMs: number): number[] {
@@ -221,12 +246,99 @@ function initialUsesLeft(role: Role | null, sClass: SurvivorClass | null): [numb
   return [-1, -1, -1, -1, -1];
 }
 
-function freshKeys(): KeySnapshot[] {
-  return KEY_SPAWNS.map((k) => ({ ...k, pickedUpBy: null }));
+/** Selects exactly 1 Key & 1 Hidden Escape Door randomly (avoiding previous match's slots). */
+function rollSingleKeyAndEscapeDoor(r: Room): void {
+  const keyPool = KEY_SPAWNS.filter((k) => k.id !== r.lastKeySpawnId);
+  const chosenKey = (keyPool.length > 0 ? keyPool : KEY_SPAWNS)[
+    crypto.randomInt(keyPool.length > 0 ? keyPool.length : KEY_SPAWNS.length)
+  ];
+  r.lastKeySpawnId = chosenKey.id;
+  r.keys = [{ ...chosenKey, pickedUpBy: null }];
+  r.keyHolderId = null;
+  r.droppedKey = null;
+
+  const doorPool = ESCAPE_DOOR_DEFS.filter(
+    (d) =>
+      d.id !== r.lastEscapeDoorId &&
+      (d.floor !== chosenKey.floor || Math.hypot(d.x - chosenKey.x, d.z - chosenKey.z) >= 5.0)
+  );
+  const safeDoorPool = doorPool.length > 0 ? doorPool : ESCAPE_DOOR_DEFS;
+  const chosenDoor = safeDoorPool[crypto.randomInt(safeDoorPool.length)];
+  r.lastEscapeDoorId = chosenDoor.id;
+  r.escapeDoors = [{ ...chosenDoor, unlocked: false }];
+  r.doorUnlockedBy = null;
+  r.escapedIds = [];
+  r.extractionEndsAt = null;
+  r.matchOutcome = null;
+  r.winReason = null;
 }
 
-function freshEscapeDoors(): EscapeDoorSnapshot[] {
-  return ESCAPE_DOOR_DEFS.map((d) => ({ ...d, unlocked: false }));
+function escapeSurvivor(r: Room, p: Player, ss: Player[]): void {
+  if (p.status === 'ESCAPED' || p.status === 'DEAD') return;
+  p.status = 'ESCAPED';
+  p.flashlightOn = false;
+  p.invisibleUntil = 0;
+  p.hypnotizedUntil = 0;
+  p.hiddenSpotId = null;
+  if (!r.escapedIds.includes(p.id)) r.escapedIds.push(p.id);
+
+  const aliveUnescaped = ss.filter((s) => s.status === 'ALIVE' || s.status === 'HIDDEN').length;
+  if (aliveUnescaped > 0 && ESCAPE_MODE === 'ALL_ALIVE_OR_TIMER' && r.extractionEndsAt === null) {
+    r.extractionEndsAt = Number((r.timeSec + EXTRACTION_WINDOW_SEC).toFixed(2));
+    pushNotice(
+      r,
+      `${p.name} ESCAPED! ${aliveUnescaped} remaining — ${Math.round(EXTRACTION_WINDOW_SEC)}s exit window!`,
+      4.5
+    );
+  } else if (aliveUnescaped > 0) {
+    pushNotice(r, `${p.name} ESCAPED! (${r.escapedIds.length}/${ss.length} escaped)`, 3.0);
+  }
+  evaluateMatchOutcome(r, ss);
+}
+
+function evaluateMatchOutcome(r: Room, ss: Player[]): void {
+  if (r.phase !== 'IN_MATCH' || ss.length === 0) return;
+  const aliveCount = ss.filter((s) => s.status === 'ALIVE' || s.status === 'HIDDEN').length;
+  const escapedCount = ss.filter((s) => s.status === 'ESCAPED').length;
+
+  if (aliveCount === 0 && escapedCount === 0) {
+    r.phase = 'END_SCREEN';
+    r.winner = 'GHOST';
+    r.matchOutcome = 'GHOST_WINS';
+    r.winReason = 'All Survivors were eliminated.';
+    pushNotice(r, 'All Survivors eliminated! GHOST WINS!', 8.0);
+    return;
+  }
+  if (escapedCount >= 1 && aliveCount === 0) {
+    r.phase = 'END_SCREEN';
+    r.winner = 'SURVIVORS';
+    r.matchOutcome = 'SURVIVORS_WIN';
+    r.winReason = `${escapedCount}/${ss.length} Survivors escaped!`;
+    pushNotice(r, `SURVIVORS WIN! (${escapedCount}/${ss.length} escaped)`, 8.0);
+    return;
+  }
+  if (
+    ESCAPE_MODE === 'ALL_ALIVE_OR_TIMER' &&
+    escapedCount >= 1 &&
+    r.extractionEndsAt !== null &&
+    r.timeSec >= r.extractionEndsAt
+  ) {
+    const miaNames: string[] = [];
+    for (const s of ss) {
+      if (s.status === 'ALIVE' || s.status === 'HIDDEN') {
+        s.status = 'DEAD';
+        s.flashlightOn = false;
+        miaNames.push(s.name);
+      }
+    }
+    r.phase = 'END_SCREEN';
+    r.winner = 'SURVIVORS';
+    r.matchOutcome = 'SURVIVORS_WIN';
+    r.winReason = miaNames.length
+      ? `${escapedCount}/${ss.length} escaped • MIA: ${miaNames.join(', ')}`
+      : `${escapedCount}/${ss.length} Survivors escaped!`;
+    pushNotice(r, `SURVIVORS WIN! (${escapedCount}/${ss.length} escaped)`, 8.0);
+  }
 }
 
 function spawnFor(role: Role | null, index: number) {
@@ -313,6 +425,8 @@ function createPlayer(id: string, ws: WebSocket, name: string, index: number): P
     radarPulseUntil: 0,
     replicaCooldown: 0,
     replicaExpiresAt: 0,
+    privateNotice: null,
+    privateNoticeUntil: 0,
     hit: 0,
     antiGrav: 0,
     pendingAbility: null,
@@ -326,8 +440,18 @@ function createPlayer(id: string, ws: WebSocket, name: string, index: number): P
   };
 }
 
-function snapshot(r: Room): RoomSnapshot {
+function snapshot(r: Room, recipientId?: string): RoomSnapshot {
   const maskLobby = r.phase === 'LOBBY';
+  const recipient = recipientId ? r.players.get(recipientId) : null;
+  const isGhostViewer = recipient?.role === 'ghost' && r.phase === 'IN_MATCH';
+  const activeDoor = r.escapeDoors[0] ?? null;
+
+  // Never leak exact coordinates of unfound key or locked hidden door to the Ghost!
+  const visibleKeys = isGhostViewer ? [] : r.keys;
+  const visibleEscapeDoors = isGhostViewer
+    ? r.escapeDoors.filter((d) => d.unlocked)
+    : r.escapeDoors;
+
   return {
     code: r.code,
     phase: r.phase,
@@ -339,8 +463,21 @@ function snapshot(r: Room): RoomSnapshot {
     openedSpotId: r.openedSpotId,
     openedSpotTimer: Number(r.openedSpotTimer.toFixed(2)),
     openDoors: [...r.openDoors],
-    keys: r.keys,
-    escapeDoors: r.escapeDoors,
+    keys: visibleKeys,
+    escapeDoors: visibleEscapeDoors,
+    keyState: {
+      pickedUp: Boolean(r.keyHolderId),
+      holderId: r.keyHolderId,
+      droppedAt: isGhostViewer ? null : r.droppedKey,
+    },
+    escapeDoor: {
+      unlocked: Boolean(activeDoor?.unlocked),
+      unlockedBy: r.doorUnlockedBy,
+      escapedIds: r.escapedIds,
+      extractionEndsAt: r.extractionEndsAt,
+      matchOutcome: r.matchOutcome,
+      winReason: r.winReason,
+    },
     projectiles: r.projectiles.map(({ ownerId, traveled, maxDist, damage, ...pr }) => pr),
     remains: r.remains,
     events: r.events,
@@ -348,7 +485,10 @@ function snapshot(r: Room): RoomSnapshot {
     lastHealedIds: r.timeSec < r.healPulseUntil ? r.lastHealedIds : [],
     notice: r.notice && r.timeSec < r.noticeUntil ? r.notice : null,
     noticeUntil: Number(r.noticeUntil.toFixed(2)),
-    abilityFeedback: r.abilityFeedback,
+    abilityFeedback:
+      r.abilityFeedback && (!recipientId || r.abilityFeedback.actorId === recipientId)
+        ? r.abilityFeedback
+        : null,
     players: [...r.players.values()].map(
       ({
         ws,
@@ -364,29 +504,48 @@ function snapshot(r: Room): RoomSnapshot {
         hypnotizeUses,
         teleportTarget,
         ...p
-      }) =>
-        maskLobby
-          ? { ...p, role: null, ghostId: null, survivorClass: null }
-          : { ...p, ghostId: p.role === 'ghost' ? GHOST_ID : null }
+      }) => {
+        const showPrivate = !recipientId || p.id === recipientId;
+        const privateNotice =
+          showPrivate && p.privateNotice && r.timeSec < p.privateNoticeUntil
+            ? p.privateNotice
+            : null;
+        const privateNoticeUntil = showPrivate ? Number(p.privateNoticeUntil.toFixed(2)) : 0;
+        return maskLobby
+          ? { ...p, privateNotice: null, privateNoticeUntil: 0, role: null, ghostId: null, survivorClass: null }
+          : { ...p, privateNotice, privateNoticeUntil, ghostId: p.role === 'ghost' ? GHOST_ID : null };
+      }
     ),
   };
 }
 
 function broadcast(r: Room) {
-  const msg = JSON.stringify({ type: 'SNAPSHOT', room: snapshot(r) } satisfies ServerMessage);
   for (const p of r.players.values()) {
-    if (p.ws.readyState === WebSocket.OPEN) p.ws.send(msg);
+    if (p.ws.readyState === WebSocket.OPEN) {
+      p.ws.send(JSON.stringify({ type: 'SNAPSHOT', room: snapshot(r, p.id) } satisfies ServerMessage));
+    }
   }
 }
 
-function resetMatchEntities(r: Room, clearRoles = false) {
+function resetMatchEntities(r: Room, clearRoles = false, rerollObjectives = true) {
   let survivorIndex = 0;
   r.timeSec = 0;
   r.openedSpotId = null;
   r.openedSpotTimer = 0;
   r.openDoors.clear();
-  r.keys = freshKeys();
-  r.escapeDoors = freshEscapeDoors();
+  if (clearRoles) {
+    r.keys = [];
+    r.escapeDoors = [];
+    r.keyHolderId = null;
+    r.droppedKey = null;
+    r.doorUnlockedBy = null;
+    r.escapedIds = [];
+    r.extractionEndsAt = null;
+    r.matchOutcome = null;
+    r.winReason = null;
+  } else if (rerollObjectives) {
+    rollSingleKeyAndEscapeDoor(r);
+  }
   r.projectiles = [];
   r.replicas = [];
   r.remains = [];
@@ -442,6 +601,8 @@ function resetMatchEntities(r: Room, clearRoles = false) {
       radarPulseUntil: 0,
       replicaCooldown: 0,
       replicaExpiresAt: 0,
+      privateNotice: null,
+      privateNoticeUntil: 0,
       pendingAbility: null,
       pendingFire: false,
       pendingInteract: false,
@@ -476,9 +637,26 @@ function damageSurvivor(r: Room, s: Player, amount: number): void {
     s.flashlightOn = false;
     s.invisibleUntil = 0;
     s.hypnotizedUntil = 0;
+    // If the victim held the single key, drop it at their exact death floor position!
+    const floorY = getSupportHeight(s.x, s.z, s.y, SURVIVOR_RADIUS);
+    if (s.hasKey || r.keyHolderId === s.id) {
+      s.hasKey = false;
+      r.keyHolderId = null;
+      const keyFloor = getFloorFromY(floorY);
+      r.droppedKey = { x: s.x, y: floorY, z: s.z, floor: keyFloor };
+      if (r.keys[0]) {
+        r.keys[0].pickedUpBy = null;
+        r.keys[0].x = s.x;
+        r.keys[0].y = floorY;
+        r.keys[0].z = s.z;
+        r.keys[0].floor = keyFloor;
+      } else {
+        r.keys = [{ id: 'dropped_key', label: 'Dropped Key', x: s.x, y: floorY, z: s.z, floor: keyFloor, pickedUpBy: null }];
+      }
+      pushNotice(r, `${s.name} dropped the Key on Floor ${keyFloor}!`, 3.6);
+    }
     // Spawn persistent horror corpse + expanding blood pool at exact kill coordinates
     if (!r.remains.some((rem) => rem.playerId === s.id)) {
-      const floorY = getSupportHeight(s.x, s.z, s.y, SURVIVOR_RADIUS);
       r.remains.push({
         id: `rem_${s.id}_${Math.floor(r.timeSec * 100)}`,
         playerId: s.id,
@@ -671,7 +849,7 @@ function handleSurvivorAbility(r: Room, p: Player, gs: Player[], ss: Player[]): 
   }
 
   if (!eligibility.eligible) {
-    pushNotice(r, eligibility.message, 1.8);
+    pushPlayerNotice(r, p, eligibility.message, 1.8);
     return;
   }
 
@@ -698,7 +876,7 @@ function handleSurvivorAbility(r: Room, p: Player, gs: Player[], ss: Player[]): 
       radius: MEDIC_HEAL_RADIUS,
       until: r.timeSec + 2.2,
     });
-    pushNotice(r, `${p.name} used Medic Heal (${healedIds.length} healed, +${MEDIC_HEAL_AMOUNT} HP)!`, 2.6);
+    pushPlayerNotice(r, p, `Medic Heal cast (${healedIds.length} healed, +${MEDIC_HEAL_AMOUNT} HP)!`, 2.4);
     return;
   }
 
@@ -707,7 +885,7 @@ function handleSurvivorAbility(r: Room, p: Player, gs: Player[], ss: Player[]): 
     p.cooldowns[0] = 30.0;
     p.invisibleUntil = r.timeSec + 10.0;
     p.flashlightOn = false;
-    pushNotice(r, `${p.name} vanished into Veil (10s)!`, 2.2);
+    pushPlayerNotice(r, p, 'Veil active — invisible to Ghost for 10s!', 2.2);
     return;
   }
 
@@ -968,14 +1146,16 @@ function handleInteract(r: Room, p: Player, survivors: Player[]): void {
     }
     if (p.status !== 'ALIVE') return;
 
-    // 1. Check nearby Key pickup
+    // 1. Check nearby Key pickup (single key — unfound or dropped)
     for (const k of r.keys) {
       if (k.pickedUpBy) continue;
       if (Math.abs(p.y - k.y) > 1.8) continue;
       if (Math.hypot(p.x - k.x, p.z - k.z) <= KEY_INTERACT_RANGE) {
         k.pickedUpBy = p.id;
+        r.keyHolderId = p.id;
+        r.droppedKey = null;
         p.hasKey = true;
-        pushNotice(r, `${p.name} found the ${k.label}!`, 3.2);
+        pushNotice(r, `${p.name} found the Key! Find the hidden escape door!`, 3.6);
         return;
       }
     }
@@ -987,18 +1167,16 @@ function handleInteract(r: Room, p: Player, survivors: Player[]): void {
         if (!ed.unlocked) {
           if (p.hasKey) {
             ed.unlocked = true;
+            r.doorUnlockedBy = p.id;
             p.hasKey = false;
-            pushNotice(r, `${p.name} UNLOCKED ${ed.label}! ESCAPE NOW!`, 4.0);
+            r.keyHolderId = null;
+            pushNotice(r, `${p.name} UNLOCKED the Escape Door (F${ed.floor})! ESCAPE NOW!`, 4.5);
           } else {
-            pushNotice(r, `Hidden Escape Door locked — find a Key first!`, 2.2);
+            pushPlayerNotice(r, p, 'Hidden Escape Door locked — find the Key first!', 2.2);
           }
           return;
         } else {
-          // Unlocked escape door -> Survivor escapes & Survivors win!
-          p.status = 'ESCAPED';
-          r.phase = 'END_SCREEN';
-          r.winner = 'SURVIVORS';
-          pushNotice(r, `${p.name} ESCAPED! SURVIVORS WIN!`, 8.0);
+          escapeSurvivor(r, p, survivors);
           return;
         }
       }
@@ -1066,7 +1244,7 @@ function step(r: Room) {
     r.countdown -= dt;
     if (r.countdown <= 0) {
       r.phase = 'IN_MATCH';
-      resetMatchEntities(r, false);
+      resetMatchEntities(r, false, false);
     }
     return;
   }
@@ -1216,15 +1394,12 @@ function step(r: Room) {
       p.y = Math.max(0, Math.min(MAX_GHOST_Y, p.y));
     }
 
-    // Walking directly through an unlocked Hidden Escape Door escapes immediately!
+    // Walking directly through an unlocked Hidden Escape Door escapes the Survivor!
     if (p.role === 'survivor' && p.status === 'ALIVE') {
       for (const ed of r.escapeDoors) {
         if (ed.unlocked && Math.abs(p.y - ed.y) < 1.6 && Math.hypot(p.x - ed.x, p.z - ed.z) < 1.35) {
-          p.status = 'ESCAPED';
-          r.phase = 'END_SCREEN';
-          r.winner = 'SURVIVORS';
-          pushNotice(r, `${p.name} ESCAPED! SURVIVORS WIN!`, 8.0);
-          return;
+          escapeSurvivor(r, p, ss);
+          break;
         }
       }
     }
@@ -1275,12 +1450,8 @@ function step(r: Room) {
   }
   r.projectiles = remaining;
 
-  // Ghost Win check: ALL survivors DEAD
-  if (r.phase === 'IN_MATCH' && ss.length > 0 && ss.every((s) => s.status === 'DEAD')) {
-    r.phase = 'END_SCREEN';
-    r.winner = 'GHOST';
-    pushNotice(r, 'All Survivors eliminated! GHOST WINS!', 8.0);
-  }
+  // Authoritative Win/Loss & Extraction Countdown check
+  evaluateMatchOutcome(r, ss);
 
   // Recompute authoritative Survivor ability eligibility & Warden LOS status each tick
   for (const s of ss) {
@@ -1337,8 +1508,17 @@ wss.on('connection', (ws) => {
         openedSpotId: null,
         openedSpotTimer: 0,
         openDoors: new Set(),
-        keys: freshKeys(),
-        escapeDoors: freshEscapeDoors(),
+        keys: [],
+        escapeDoors: [],
+        lastKeySpawnId: null,
+        lastEscapeDoorId: null,
+        keyHolderId: null,
+        droppedKey: null,
+        doorUnlockedBy: null,
+        escapedIds: [],
+        extractionEndsAt: null,
+        matchOutcome: null,
+        winReason: null,
         projectiles: [],
         remains: [],
         events: [],
@@ -1422,7 +1602,7 @@ wss.on('connection', (ws) => {
         return;
       }
       assignRandomRolesAndKits(room);
-      resetMatchEntities(room, false);
+      resetMatchEntities(room, false, true);
       room.phase = 'COUNTDOWN';
       room.countdown = 2;
       console.log(
