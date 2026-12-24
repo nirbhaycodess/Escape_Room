@@ -1007,8 +1007,15 @@ reticle.style.cssText =
 document.body.appendChild(reticle);
 
 const interactPrompt = document.createElement('div');
+interactPrompt.className = 'er-interact-prompt';
 interactPrompt.style.cssText =
-  'position:fixed;left:50%;bottom:118px;transform:translateX(-50%);pointer-events:none;z-index:6;display:none;background:rgba(8,14,14,.86);border:1px solid #5eead4;color:#ccfbf1;font:600 13px ui-monospace,monospace;padding:7px 14px;border-radius:6px;';
+  'position:fixed;left:50%;bottom:118px;transform:translateX(-50%);pointer-events:none;z-index:10;display:none;background:rgba(8,14,14,.86);border:1px solid #5eead4;color:#ccfbf1;font:600 13px ui-monospace,monospace;padding:7px 14px;border-radius:6px;';
+interactPrompt.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  horrorAudio.unlock();
+  queuedInteract = true;
+});
 document.body.appendChild(interactPrompt);
 
 const noticeBanner = document.createElement('div');
@@ -1213,6 +1220,7 @@ const updateJoystick = (clientX: number, clientY: number) => {
     joyY = normY;
     joySprint = mag >= 0.85;
   }
+  joyBase.classList.toggle('sprinting', joySprint);
 };
 joyBase.addEventListener('pointerdown', (e) => {
   e.preventDefault();
@@ -1230,12 +1238,13 @@ const endJoystick = (e: PointerEvent) => {
   if (e.pointerId !== joyPointerId) return;
   joyPointerId = null;
   joyX = 0; joyY = 0; joySprint = false;
+  joyBase.classList.remove('sprinting');
   joyKnob.style.transform = 'translate(0px, 0px)';
 };
 joyBase.addEventListener('pointerup', endJoystick);
 joyBase.addEventListener('pointercancel', endJoystick);
 
-// Right Thumb Camera Look Zone (safe drag-look without Pointer Lock)
+// Right Thumb Camera Look Zone (safe drag-look scaled by screen size)
 let lookPointerId: number | null = null;
 let lastLookX = 0;
 let lastLookY = 0;
@@ -1253,12 +1262,13 @@ lookZone.addEventListener('pointermove', (e) => {
   const dy = e.clientY - lastLookY;
   lastLookX = e.clientX;
   lastLookY = e.clientY;
+  const sens = window.innerWidth >= 768 ? 0.0044 : touchLookSens;
   if (getCurrentHiddenSpot()) {
-    hiddenYawOffset = Math.max(-0.42, Math.min(0.42, hiddenYawOffset - dx * touchLookSens));
-    pitch = Math.max(-0.28, Math.min(0.28, pitch - dy * touchLookSens));
+    hiddenYawOffset = Math.max(-0.42, Math.min(0.42, hiddenYawOffset - dx * sens));
+    pitch = Math.max(-0.28, Math.min(0.28, pitch - dy * sens));
   } else {
-    yaw -= dx * touchLookSens;
-    pitch = Math.max(-1.25, Math.min(1.25, pitch - dy * touchLookSens));
+    yaw -= dx * sens;
+    pitch = Math.max(-1.25, Math.min(1.25, pitch - dy * sens));
   }
 });
 const endLook = (e: PointerEvent) => {
@@ -2716,19 +2726,18 @@ function animate(now: number): void {
       const replicaSeconds = replica ? Math.max(0, replica.expiresAt / 1000 - serverTime) : 0;
       const replicaCd = online && me ? me.replicaCooldown : 0;
       const replicaSub = replicaSeconds > 0
-        ? `ACTIVE ${Math.ceil(replicaSeconds / 60).toString().padStart(2, '0')}:${Math.ceil(replicaSeconds % 60).toString().padStart(2, '0')}`
-        : replicaCd > 0 ? `RECHARGE ${Math.ceil(replicaCd)}s` : 'READY';
+        ? `${Math.floor(replicaSeconds / 60)}:${Math.floor(replicaSeconds % 60).toString().padStart(2, '0')}`
+        : replicaCd > 0 ? `${Math.ceil(replicaCd)}s` : 'RDY';
+      const replicaCls = replicaSeconds > 0 ? ' active' : replicaCd > 0 ? ' cooldown' : '';
       nextTouchHtml =
         `<div class="er-touch-row">` +
-          `<button type="button" class="er-tbtn${localFlashlightToggle ? ' active' : ''}" data-action="light">LIGHT<small>${localFlashlightToggle ? 'ON' : 'OFF'}</small></button>` +
-          `<button type="button" class="er-tbtn${touchSprintToggle ? ' active' : ''}" data-action="sprint">RUN<small>${touchSprintToggle ? 'ON' : 'TAP'}</small></button>` +
+          `<button type="button" class="er-tbtn amber${localFlashlightToggle ? ' active' : ''}" data-action="light" aria-label="Toggle Flashlight">LIGHT<small>${localFlashlightToggle ? 'ON' : 'OFF'}</small></button>` +
+          `<button type="button" class="er-tbtn${touchSprintToggle ? ' active' : ''}" data-action="sprint" aria-label="Toggle Sprint">RUN<small>${touchSprintToggle ? 'ON' : 'OFF'}</small></button>` +
         `</div>` +
         `<div class="er-touch-row">` +
-          `<button type="button" class="${abClass}" data-action="surv_ab">${clsLbl}<small>${abSub}</small></button>` +
-          `<button type="button" class="er-tbtn primary" data-action="interact">USE<small>F</small></button>` +
-        `</div>` +
-        `<div class="er-touch-row">` +
-          `<button type="button" class="er-tbtn er-replica-action${replicaSeconds > 0 || replicaCd > 0 ? ' cooldown' : ''}" data-action="replica"><b>3 / R — Decoy Replica</b><small>${replicaSub}</small><small>Spawn a 2-minute hologram copy here.</small></button>` +
+          `<button type="button" class="er-tbtn clone${replicaCls}" data-action="replica" aria-label="Decoy Replica">CLONE<small>${replicaSub}</small></button>` +
+          `<button type="button" class="${abClass}" data-action="surv_ab" aria-label="${clsLbl}">${clsLbl}<small>${abSub}</small></button>` +
+          `<button type="button" class="er-tbtn primary surv-use" data-action="interact" aria-label="Interact">USE<small>F</small></button>` +
         `</div>`;
     } else {
       const sync = online ? network.getGhostAbilitySync() : null;
@@ -2737,24 +2746,17 @@ function animate(now: number): void {
       const hypCd = sync?.hypnotizeRechargeSeconds ?? (online && me ? me.cooldowns[1] : soloGhostCd[1]);
       const hypUses = sync?.hypnotizeCharges ?? (online && me ? me.usesLeft[1] : soloGhostUses[1]);
       const wCd = online && me ? me.weaponCooldown : soloWeaponCd;
-      const agControls = ghostAntiGravNow
-        ? `<div class="er-touch-row">` +
-            `<button type="button" class="er-tbtn active" data-action="rise">RISE<small>▲</small></button>` +
-            `<button type="button" class="er-tbtn active" data-action="descend">DROP<small>▼</small></button>` +
-          `</div>`
-        : '';
+      const tpSub = tpCd > 0 ? `${Math.ceil(tpCd)}s` : `${tpUses}/2`;
+      const hypSub = hypCd > 0 ? `${Math.ceil(hypCd)}s` : `${hypUses}/2`;
       nextTouchHtml =
-        agControls +
         `<div class="er-touch-row">` +
-          `<button type="button" class="er-tbtn er-ghost-action${tpCd > 0 ? ' cooldown' : ''}" data-action="tp"><b>1 — Survivor Teleport</b><small>${tpUses}/2 charges in 60s • ${tpCd > 0 ? `recharge ${Math.ceil(tpCd)}s` : 'ready'}</small><small>Teleport to a Survivor's position (max 2 per 60s).</small></button>` +
-          '' +
-          `<button type="button" class="er-tbtn er-ghost-action${hypCd > 0 ? ' cooldown' : ''}" data-action="hypno"><b>2 — Hypnotize Survivor</b><small>${hypUses}/2 charges in 60s • ${hypCd > 0 ? `recharge ${Math.ceil(hypCd)}s` : 'ready'}</small><small>Aim at a Survivor to hypnotize them (max 2 per 60s).</small></button>` +
+          `<button type="button" class="er-tbtn${touchSprintToggle ? ' active' : ''}" data-action="sprint" aria-label="Toggle Sprint">RUN<small>${touchSprintToggle ? 'ON' : 'OFF'}</small></button>` +
+          `<button type="button" class="er-tbtn ghost-ab${tpCd > 0 ? ' cooldown' : ''}" data-action="tp" aria-label="Survivor Teleport">TP<small>${tpSub}</small></button>` +
+          `<button type="button" class="er-tbtn ghost-ab${hypCd > 0 ? ' cooldown' : ''}" data-action="hypno" aria-label="Hypnotize Survivor">HYPNO<small>${hypSub}</small></button>` +
         `</div>` +
         `<div class="er-touch-row">` +
-          '' +
-          '' +
-          `<button type="button" class="er-tbtn er-ghost-action" data-action="interact"><b>F — Inspect / Open Locker</b><small>Charges: ∞ • Recharge: —</small><small>Inspect or open a nearby locker/hiding spot.</small></button>` +
-          `<button type="button" class="er-tbtn er-ghost-action" data-action="knife"><b>LMB — Knife / Scythe Strike</b><small>Charges: ∞ • ${wCd > 0 ? `cooldown ${wCd.toFixed(1)}s` : 'ready'}</small><small>Face a Survivor up close and strike (25 HP / hit, 4 hits to kill).</small></button>` +
+          `<button type="button" class="er-tbtn" data-action="interact" aria-label="Inspect Locker or Open Door">USE<small>F</small></button>` +
+          `<button type="button" class="er-tbtn primary${wCd > 0 ? ' cooldown' : ''}" data-action="knife" aria-label="Knife or Scythe Strike">STRIKE<small>${wCd > 0 ? wCd.toFixed(1) + 's' : 'HIT'}</small></button>` +
         `</div>`;
     }
     if (nextTouchHtml !== lastTouchButtonsKey) {

@@ -43,7 +43,6 @@ import {
   getSupportHeight,
   hasLineOfSight,
   isPointBlockedBySolid,
-  raycastSolid,
   stepCharacterPhysics,
 } from '../../shared/map.js';
 

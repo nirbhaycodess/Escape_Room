@@ -556,176 +556,264 @@ body.er-mobile-play .er-ability-bar {
   display: none !important;
 }
 
-/* ---- Android touch-control pass: large targets, clear zones, safe-area spacing ---- */
+/* ---- Ergonomic Thumb-Arc Mobile & Tablet Controls ---- */
+@keyframes er-hint-fade {
+  0%, 55% { opacity: 0.72; }
+  100% { opacity: 0; }
+}
+
 @media (pointer: coarse) {
   .er-touch-layer {
     isolation: isolate;
   }
 
   .er-look-zone {
-    width: 56%;
-    background: linear-gradient(90deg, transparent 0%, rgba(94, 234, 212, 0.025) 100%);
+    width: 58%;
+    background: none;
   }
 
   .er-look-zone::after {
-    content: 'DRAG RIGHT SIDE TO LOOK';
+    content: 'DRAG TO LOOK';
     position: absolute;
-    top: max(78px, calc(env(safe-area-inset-top) + 54px));
-    right: 16px;
-    padding: 6px 10px;
-    border: 1px solid rgba(148, 163, 184, 0.26);
+    bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
+    left: 16px;
+    padding: 4px 8px;
     border-radius: 999px;
-    background: rgba(4, 9, 9, 0.46);
-    color: rgba(226, 232, 240, 0.72);
-    font: 700 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    letter-spacing: 0.04em;
+    background: rgba(4, 9, 9, 0.42);
+    color: rgba(204, 251, 241, 0.75);
+    font: 700 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    letter-spacing: 0.06em;
     pointer-events: none;
+    animation: er-hint-fade 4.5s ease forwards;
   }
 
+  /* Compact, translucent left-thumb analog joystick with outer sprint ring */
   .er-joy-base {
-    width: clamp(148px, 22vh, 190px);
-    height: clamp(148px, 22vh, 190px);
-    left: max(18px, calc(env(safe-area-inset-left) + 14px));
-    bottom: max(22px, calc(env(safe-area-inset-bottom) + 16px));
-    border: 3px solid rgba(94, 234, 212, 0.62);
-    background: radial-gradient(circle, rgba(15, 118, 110, 0.24), rgba(4, 12, 12, 0.78) 68%);
-    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.58), inset 0 0 28px rgba(94, 234, 212, 0.12);
+    width: 118px;
+    height: 118px;
+    left: max(14px, calc(env(safe-area-inset-left) + 10px));
+    bottom: max(14px, calc(env(safe-area-inset-bottom) + 10px));
+    border: 2px solid rgba(94, 234, 212, 0.48);
+    background: radial-gradient(circle, rgba(15, 118, 110, 0.14) 0%, rgba(4, 12, 12, 0.48) 72%);
+    box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.45);
+    transition: border-color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .er-joy-base.sprinting {
+    border-color: rgba(52, 211, 153, 0.95);
+    box-shadow: 0 0 16px rgba(52, 211, 153, 0.42), inset 0 0 18px rgba(52, 211, 153, 0.22);
   }
 
   .er-joy-base::before {
-    content: 'MOVE';
+    content: 'SPRINT';
     position: absolute;
     left: 50%;
-    top: 16%;
+    top: 9px;
     transform: translateX(-50%);
-    color: rgba(204, 251, 241, 0.66);
-    font: 800 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    letter-spacing: 0.12em;
+    color: rgba(204, 251, 241, 0.48);
+    font: 800 8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    letter-spacing: 0.1em;
     pointer-events: none;
   }
 
-  .er-joy-knob {
-    width: clamp(64px, 10vh, 82px);
-    height: clamp(64px, 10vh, 82px);
-    margin: calc(clamp(64px, 10vh, 82px) / -2) 0 0 calc(clamp(64px, 10vh, 82px) / -2);
-    border: 3px solid rgba(236, 253, 245, 0.9);
-    background: radial-gradient(circle at 32% 28%, #99f6e4, #0f766e 66%, #064e4a);
-    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.68), 0 0 18px rgba(45, 212, 191, 0.28);
+  .er-joy-base.sprinting::before {
+    color: #6ee7b7;
   }
 
+  .er-joy-knob {
+    width: 48px;
+    height: 48px;
+    margin: -24px 0 0 -24px;
+    border: 2px solid rgba(236, 253, 245, 0.85);
+    background: radial-gradient(circle at 34% 30%, rgba(153, 246, 228, 0.85), rgba(15, 118, 110, 0.72));
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.55);
+  }
+
+  /* Open, borderless thumb-arc cluster anchored tight to bottom-right */
   .er-touch-actions {
-    width: min(470px, calc(100vw - 150px));
-    right: max(14px, calc(env(safe-area-inset-right) + 10px));
-    bottom: max(16px, calc(env(safe-area-inset-bottom) + 12px));
-    gap: 9px;
-    padding: 10px;
-    border: 1px solid rgba(148, 163, 184, 0.25);
-    border-radius: 18px;
-    background: linear-gradient(145deg, rgba(4, 9, 9, 0.84), rgba(10, 20, 20, 0.68));
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-    backdrop-filter: blur(8px);
+    width: auto;
+    right: max(12px, calc(env(safe-area-inset-right) + 8px));
+    bottom: max(12px, calc(env(safe-area-inset-bottom) + 8px));
+    display: grid;
+    gap: 8px;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    backdrop-filter: none;
+    justify-items: end;
   }
 
   .er-touch-row {
-    width: 100%;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 9px;
+    width: auto;
+    display: flex;
+    gap: 8px;
+    align-items: flex-end;
+    justify-content: flex-end;
   }
 
-  .er-touch-help {
-    width: 100%;
-    max-width: none;
-    min-height: 28px;
-    display: grid;
-    place-items: center;
-    padding: 6px 9px;
-    font-size: 10px;
-  }
-
-  .er-tbtn,
-  .er-tbtn.primary {
-    width: 100%;
-    min-width: 0;
-    min-height: 76px;
-    padding: 8px 9px;
-    border-radius: 14px;
-    border-width: 2px;
-    background: rgba(8, 20, 20, 0.9);
-    font-size: 11px;
-    line-height: 1.25;
-  }
-
-  .er-tbtn:active,
-  .er-tbtn.active {
-    transform: scale(0.965);
-    filter: brightness(1.22);
+  .er-tbtn {
+    width: auto;
+    min-width: 52px;
+    min-height: 52px;
+    padding: 4px;
+    border-radius: 50%;
+    border: 2px solid rgba(94, 234, 212, 0.52);
+    background: rgba(6, 16, 16, 0.6);
+    color: #e6fffa;
+    font: 800 9.5px/1.1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.48);
+    backdrop-filter: blur(4px);
   }
 
   .er-tbtn small {
     margin-top: 2px;
-    font-size: 9px;
-    line-height: 1.2;
+    font-size: 7.5px;
+    font-weight: 700;
+    opacity: 0.92;
   }
 
-  .er-ghost-action {
-    min-height: 82px;
-    align-items: flex-start;
-    justify-content: center;
-    text-align: left;
-    border-color: rgba(94, 234, 212, 0.5);
+  .er-tbtn:active,
+  .er-tbtn.active {
+    transform: scale(0.91);
+    border-color: #5eead4;
+    background: rgba(15, 118, 110, 0.8);
   }
 
-  .er-ghost-action b {
-    font-size: 11px;
-    line-height: 1.2;
+  .er-tbtn.primary {
+    min-width: 66px;
+    min-height: 66px;
+    font-size: 10.5px;
+    border-width: 2.5px;
+    border-color: rgba(244, 63, 94, 0.9);
+    background: rgba(88, 14, 28, 0.72);
+    color: #ffe4e6;
+    box-shadow: 0 0 18px rgba(225, 29, 72, 0.32), 0 5px 16px rgba(0, 0, 0, 0.55);
   }
 
-  .er-ghost-action small {
-    font-size: 9px;
+  .er-tbtn.primary.surv-use {
+    border-color: rgba(94, 234, 212, 0.9);
+    background: rgba(13, 94, 88, 0.74);
+    color: #e6fffa;
+    box-shadow: 0 0 16px rgba(45, 212, 191, 0.28), 0 5px 16px rgba(0, 0, 0, 0.55);
   }
 
-  .er-replica-action {
-    grid-column: 1 / -1;
-    min-height: 76px;
-    border-color: rgba(143, 252, 255, 0.62);
-    color: #d9ffff;
+  .er-tbtn.amber.active {
+    border-color: #fbbf24;
+    background: rgba(146, 64, 14, 0.76);
+    color: #fef3c7;
   }
 
-  .er-replica-action b {
-    font-size: 11px;
-    line-height: 1.2;
+  .er-tbtn.clone {
+    border-color: rgba(103, 232, 249, 0.7);
+    color: #cffafe;
+  }
+
+  .er-tbtn.ghost-ab {
+    border-color: rgba(192, 132, 252, 0.7);
+    color: #f3e8ff;
+  }
+
+  .er-tbtn.locked {
+    border-color: rgba(185, 28, 28, 0.8);
+    background: rgba(36, 10, 14, 0.65);
+    color: #fca5a5;
+    opacity: 0.78;
+  }
+
+  .er-tbtn.cooldown {
+    border-color: rgba(100, 116, 139, 0.62);
+    background: rgba(15, 23, 30, 0.58);
+    color: #94a3b8;
+  }
+
+  /* Move interact prompt out of the bottom touch controls so it's always clear & tappable */
+  body.er-mobile-play .er-interact-prompt {
+    bottom: auto !important;
+    top: max(46px, calc(env(safe-area-inset-top) + 42px)) !important;
+    pointer-events: auto !important;
+    cursor: pointer;
+    font-size: 12px !important;
+    padding: 7px 14px !important;
   }
 }
 
-@media (pointer: coarse) and (max-width: 700px) and (orientation: landscape) {
+/* Tablet ergonomic sizing (768–1280px landscape) */
+@media (pointer: coarse) and (min-width: 768px) {
+  .er-joy-base {
+    width: 142px;
+    height: 142px;
+    left: max(24px, calc(env(safe-area-inset-left) + 18px));
+    bottom: max(22px, calc(env(safe-area-inset-bottom) + 16px));
+  }
+
+  .er-joy-knob {
+    width: 58px;
+    height: 58px;
+    margin: -29px 0 0 -29px;
+  }
+
   .er-touch-actions {
-    width: calc(100vw - 132px);
+    right: max(22px, calc(env(safe-area-inset-right) + 16px));
+    bottom: max(22px, calc(env(safe-area-inset-bottom) + 16px));
+    gap: 11px;
+  }
+
+  .er-touch-row {
+    gap: 11px;
+  }
+
+  .er-tbtn {
+    min-width: 62px;
+    min-height: 62px;
+    font-size: 10.5px;
+  }
+
+  .er-tbtn small {
+    font-size: 8.5px;
+  }
+
+  .er-tbtn.primary {
+    min-width: 78px;
+    min-height: 78px;
+    font-size: 12px;
+  }
+}
+
+/* Extra compact phones in landscape (<= 700px wide) */
+@media (pointer: coarse) and (max-width: 700px) and (orientation: landscape) {
+  .er-joy-base {
+    width: 106px;
+    height: 106px;
+    left: max(10px, calc(env(safe-area-inset-left) + 6px));
+    bottom: max(10px, calc(env(safe-area-inset-bottom) + 6px));
+  }
+
+  .er-joy-knob {
+    width: 44px;
+    height: 44px;
+    margin: -22px 0 0 -22px;
+  }
+
+  .er-touch-actions {
     right: max(8px, calc(env(safe-area-inset-right) + 6px));
     bottom: max(8px, calc(env(safe-area-inset-bottom) + 6px));
-    padding: 7px;
     gap: 6px;
-    border-radius: 14px;
   }
 
   .er-touch-row {
     gap: 6px;
   }
 
-  .er-tbtn,
-  .er-tbtn.primary,
-  .er-ghost-action {
-    min-height: 68px;
-    padding: 6px 7px;
-    border-radius: 11px;
+  .er-tbtn {
+    min-width: 48px;
+    min-height: 48px;
+    font-size: 8.5px;
   }
 
-  .er-ghost-action b {
-    font-size: 9px;
-  }
-
-  .er-ghost-action small,
-  .er-tbtn small {
-    font-size: 7.5px;
+  .er-tbtn.primary {
+    min-width: 60px;
+    min-height: 60px;
+    font-size: 9.5px;
   }
 }
