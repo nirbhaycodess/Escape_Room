@@ -1,4 +1,4 @@
-import type { ClientMessage, PlayerInput, RoomSnapshot, ServerMessage } from '../../shared/protocol';
+import type { ClientMessage, HighPriorityEvent, PlayerInput, RoomSnapshot, ServerMessage } from '../../shared/protocol';
 
 function normalizeGhostIds(room: RoomSnapshot): RoomSnapshot {
   return {
@@ -34,12 +34,15 @@ export class MatchClient {
   private pending: ClientMessage[] = [];
   private reconnectDetails: ReconnectDetails | null = null;
   public playerId = '';
+  public pingMs: number | null = null;
   public room: RoomSnapshot | null = null;
   private onUpdate: (room: RoomSnapshot) => void;
   private onConnection: (state: ConnectionState, message: string) => void;
   private onError: (message: string) => void;
   private onReset?: () => void;
+  private onEvent?: (event: HighPriorityEvent) => void;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
   private destroyed = false;
 
   constructor(
@@ -48,17 +51,30 @@ export class MatchClient {
     onConnection: (state: ConnectionState, message: string) => void,
     onError: (message: string) => void,
     onReset?: () => void,
+    onEvent?: (event: HighPriorityEvent) => void,
   ) {
     this.url = normalizeWebSocketUrl(url);
     this.onUpdate = onUpdate;
     this.onConnection = onConnection;
     this.onError = onError;
     this.onReset = onReset;
+    this.onEvent = onEvent;
     this.connect();
+
+    // 10s PING/PONG heartbeat measures live RTT pingMs & keeps free-tier hosts awake
+    this.pingTimer = setInterval(() => {
+      this.sendPing();
+    }, 10_000);
 
     // Mobile background/screen-lock & bfcache reconnect resilience
     document.addEventListener('visibilitychange', this.handleResume);
     window.addEventListener('pageshow', this.handleResume);
+  }
+
+  private sendPing(): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'PING', t: performance.now() } satisfies ClientMessage));
+    }
   }
 
   private handleResume = (): void => {
@@ -77,6 +93,7 @@ export class MatchClient {
   destroy(): void {
     this.destroyed = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.pingTimer) clearInterval(this.pingTimer);
     document.removeEventListener('visibilitychange', this.handleResume);
     window.removeEventListener('pageshow', this.handleResume);
     try { this.ws.close(); } catch { /* ignore */ }
@@ -96,6 +113,7 @@ export class MatchClient {
       this.onConnection('connected', 'Connected to game server.');
       for (const msg of this.pending) ws.send(JSON.stringify(msg));
       this.pending = [];
+      this.sendPing();
     });
     ws.addEventListener('error', () => {
       if (this.ws === ws) this.onConnection('disconnected', 'Could not reach the game server. It may be waking from sleep; retry in a few seconds.');
@@ -115,6 +133,13 @@ export class MatchClient {
             name: this.reconnectDetails.name,
           });
         }
+      } else if (msg.type === 'PONG') {
+        const rtt = performance.now() - msg.t;
+        if (Number.isFinite(rtt) && rtt >= 0 && rtt < 10_000) {
+          this.pingMs = Math.round(rtt);
+        }
+      } else if (msg.type === 'EVENT') {
+        this.onEvent?.(msg.event);
       } else if (msg.type === 'SNAPSHOT') {
         const room = normalizeGhostIds(msg.room);
         this.room = room;
@@ -131,6 +156,7 @@ export class MatchClient {
   reconnect(): void {
     this.pending = [];
     this.room = null;
+    this.pingMs = null;
     this.onReset?.();
     const oldWs = this.ws;
     try {
@@ -147,7 +173,7 @@ export class MatchClient {
     } else if (this.ws.readyState === WebSocket.CONNECTING) {
       this.pending.push(msg);
     } else {
-      if (msg.type !== 'INPUT') {
+      if (msg.type !== 'INPUT' && msg.type !== 'PING') {
         this.onError('Not connected to the game server. Use Wake Server / Reconnect to try again.');
       }
     }

@@ -11,6 +11,7 @@ import type {
   EscapeDoorSnapshot,
   EscapeMode,
   GhostId,
+  HighPriorityEvent,
   KeySnapshot,
   MatchOutcome,
   MatchPhase,
@@ -149,7 +150,19 @@ const httpServer = http.createServer((_req, res) => {
   res.end(JSON.stringify({ ok: true, service: 'horror-4v1-ws', rooms: rooms.size }));
 });
 
-const wss = new WebSocketServer({ server: httpServer });
+const wss = new WebSocketServer({ server: httpServer, perMessageDeflate: false });
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function emitEvent(r: Room, event: HighPriorityEvent, targetId?: string): void {
+  const payload = JSON.stringify({ type: 'EVENT', event } satisfies ServerMessage);
+  for (const p of r.players.values()) {
+    if (targetId && p.id !== targetId) continue;
+    if (p.ws.readyState === WebSocket.OPEN) p.ws.send(payload);
+  }
+}
 
 const blankInput = (): PlayerInput => ({
   moveX: 0,
@@ -208,6 +221,7 @@ function setAbilityFeedback(
     const actor = r.players.get(actorId);
     if (actor) pushPlayerNotice(r, actor, message, 1.8);
   }
+  emitEvent(r, { kind: 'ability_cast', actorId, ability: action, accepted }, actorId);
 }
 
 function pruneRollingUses(uses: number[], nowMs: number): number[] {
@@ -459,7 +473,6 @@ function snapshot(r: Room, recipientId?: string): RoomSnapshot {
     serverTime: Number(r.timeSec.toFixed(2)),
     hostId: r.hostId,
     winner: r.winner,
-    replicas: r.replicas,
     openedSpotId: r.openedSpotId,
     openedSpotTimer: Number(r.openedSpotTimer.toFixed(2)),
     openDoors: [...r.openDoors],
@@ -489,6 +502,13 @@ function snapshot(r: Room, recipientId?: string): RoomSnapshot {
       r.abilityFeedback && (!recipientId || r.abilityFeedback.actorId === recipientId)
         ? r.abilityFeedback
         : null,
+    replicas: r.replicas.map((rep) => ({
+      ...rep,
+      x: round2(rep.x),
+      y: round2(rep.y),
+      z: round2(rep.z),
+      yaw: round2(rep.yaw),
+    })),
     players: [...r.players.values()].map(
       ({
         ws,
@@ -510,10 +530,23 @@ function snapshot(r: Room, recipientId?: string): RoomSnapshot {
           showPrivate && p.privateNotice && r.timeSec < p.privateNoticeUntil
             ? p.privateNotice
             : null;
-        const privateNoticeUntil = showPrivate ? Number(p.privateNoticeUntil.toFixed(2)) : 0;
+        const privateNoticeUntil = showPrivate ? round2(p.privateNoticeUntil) : 0;
+        const rounded = {
+          ...p,
+          x: round2(p.x),
+          y: round2(p.y),
+          z: round2(p.z),
+          yaw: round2(p.yaw),
+          pitch: round2(p.pitch),
+          hp: round2(p.hp),
+          stamina: round2(p.stamina),
+          antiGravTime: round2(p.antiGravTime),
+          privateNotice,
+          privateNoticeUntil,
+        };
         return maskLobby
-          ? { ...p, privateNotice: null, privateNoticeUntil: 0, role: null, ghostId: null, survivorClass: null }
-          : { ...p, privateNotice, privateNoticeUntil, ghostId: p.role === 'ghost' ? GHOST_ID : null };
+          ? { ...rounded, privateNotice: null, privateNoticeUntil: 0, role: null, ghostId: null, survivorClass: null }
+          : { ...rounded, ghostId: p.role === 'ghost' ? GHOST_ID : null };
       }
     ),
   };
@@ -654,6 +687,7 @@ function damageSurvivor(r: Room, s: Player, amount: number): void {
         r.keys = [{ id: 'dropped_key', label: 'Dropped Key', x: s.x, y: floorY, z: s.z, floor: keyFloor, pickedUpBy: null }];
       }
       pushNotice(r, `${s.name} dropped the Key on Floor ${keyFloor}!`, 3.6);
+      emitEvent(r, { kind: 'key_dropped', floor: keyFloor, x: round2(s.x), y: round2(floorY), z: round2(s.z) });
     }
     // Spawn persistent horror corpse + expanding blood pool at exact kill coordinates
     if (!r.remains.some((rem) => rem.playerId === s.id)) {
@@ -662,15 +696,16 @@ function damageSurvivor(r: Room, s: Player, amount: number): void {
         playerId: s.id,
         victimName: s.name,
         survivorClass: s.survivorClass ?? 'tracker',
-        x: s.x,
-        y: s.y,
-        z: s.z,
-        yaw: s.yaw,
-        floorY,
-        diedAt: Number(r.timeSec.toFixed(2)),
+        x: round2(s.x),
+        y: round2(s.y),
+        z: round2(s.z),
+        yaw: round2(s.yaw),
+        floorY: round2(floorY),
+        diedAt: round2(r.timeSec),
         bloodRadius: 1.15,
       });
     }
+    emitEvent(r, { kind: 'player_killed', victimId: s.id, victimName: s.name, x: round2(s.x), y: round2(s.y + 1.15), z: round2(s.z), floorY: round2(floorY) });
     pushNotice(r, `${s.name} was eliminated!`);
   }
 }
@@ -1120,8 +1155,26 @@ function handleGhostFire(r: Room, g: Player, ss: Player[]): void {
       z: bestTarget.z,
       until: r.timeSec + 0.35,
     });
+    emitEvent(r, {
+      kind: 'knife_strike',
+      actorId: g.id,
+      hit: true,
+      targetId: bestTarget.id,
+      lethal: bestTarget.hp <= 0,
+      x: round2(bestTarget.x),
+      y: round2(bestTarget.y + 1.15),
+      z: round2(bestTarget.z),
+    });
     setAbilityFeedback(r, g.id, 'knife', true, 'HIT_CONFIRMED', `Knife / Scythe Strike hit ${bestTarget.name} for 25 HP.`);
   } else {
+    emitEvent(r, {
+      kind: 'knife_strike',
+      actorId: g.id,
+      hit: false,
+      x: round2(g.x),
+      y: round2(g.y + 1.2),
+      z: round2(g.z),
+    }, g.id);
     setAbilityFeedback(r, g.id, 'knife', false, 'NO_VALID_TARGET', 'Face a Survivor up close before striking.');
   }
 }
@@ -1155,6 +1208,7 @@ function handleInteract(r: Room, p: Player, survivors: Player[]): void {
         r.keyHolderId = p.id;
         r.droppedKey = null;
         p.hasKey = true;
+        emitEvent(r, { kind: 'key_pickup', actorId: p.id, actorName: p.name });
         pushNotice(r, `${p.name} found the Key! Find the hidden escape door!`, 3.6);
         return;
       }
@@ -1170,6 +1224,7 @@ function handleInteract(r: Room, p: Player, survivors: Player[]): void {
             r.doorUnlockedBy = p.id;
             p.hasKey = false;
             r.keyHolderId = null;
+            emitEvent(r, { kind: 'door_unlocked', actorId: p.id, floor: ed.floor });
             pushNotice(r, `${p.name} UNLOCKED the Escape Door (F${ed.floor})! ESCAPE NOW!`, 4.5);
           } else {
             pushPlayerNotice(r, p, 'Hidden Escape Door locked — find the Key first!', 2.2);
@@ -1192,8 +1247,10 @@ function handleInteract(r: Room, p: Player, survivors: Player[]): void {
     const spotDist = spot ? Math.hypot(p.x - spot.x, p.z - spot.z) : Infinity;
     const doorDist = door ? Math.hypot(p.x - door.x, p.z - door.z) : Infinity;
     if (door && doorDist < spotDist) {
-      if (r.openDoors.has(door.id)) r.openDoors.delete(door.id);
-      else r.openDoors.add(door.id);
+      const opening = !r.openDoors.has(door.id);
+      if (opening) r.openDoors.add(door.id);
+      else r.openDoors.delete(door.id);
+      emitEvent(r, { kind: 'door_toggle', doorId: door.id, open: opening });
       return;
     }
     if (!spot) return;
@@ -1461,7 +1518,11 @@ function step(r: Room) {
   }
 }
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  // Eliminate TCP Nagle buffering delay for immediate real-time packet delivery
+  try {
+    req.socket?.setNoDelay?.(true);
+  } catch { /* ignore */ }
   const id = crypto.randomUUID().slice(0, 8);
   let room: Room | null = null;
   console.log(`[WS_OPEN] player=${id}`);
@@ -1475,6 +1536,11 @@ wss.on('connection', (ws) => {
     } catch (error) {
       console.error(`[WS_ERROR] player=${id} invalid message`, error);
       send(ws, { type: 'ERROR', message: 'Invalid message from client.' });
+      return;
+    }
+
+    if (msg.type === 'PING') {
+      send(ws, { type: 'PONG', t: msg.t });
       return;
     }
 

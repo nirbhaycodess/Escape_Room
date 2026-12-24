@@ -209,14 +209,26 @@ export interface RoomSnapshot {
   abilityFeedback: AbilityFeedback | null;
 }
 
+export type HighPriorityEvent =
+  | { kind: 'knife_strike'; actorId: string; hit: boolean; targetId?: string; lethal?: boolean; x: number; y: number; z: number }
+  | { kind: 'player_killed'; victimId: string; victimName: string; x: number; y: number; z: number; floorY: number }
+  | { kind: 'ability_cast'; actorId: string; ability: string; accepted: boolean }
+  | { kind: 'key_pickup'; actorId: string; actorName: string }
+  | { kind: 'key_dropped'; floor: number; x: number; y: number; z: number }
+  | { kind: 'door_unlocked'; actorId: string; floor: number }
+  | { kind: 'door_toggle'; doorId: string; open: boolean };
+
 export type ClientMessage =
   | { type: 'CREATE_ROOM'; name: string }
   | { type: 'JOIN_ROOM'; code: string; name: string }
   | { type: 'START_MATCH' }
   | { type: 'INPUT'; input: PlayerInput }
-  | { type: 'RESTART_ROOM' };
+  | { type: 'RESTART_ROOM' }
+  | { type: 'PING'; t: number };
 
 export type ServerMessage =
   | { type: 'WELCOME'; playerId: string }
   | { type: 'ERROR'; message: string }
+  | { type: 'PONG'; t: number }
+  | { type: 'EVENT'; event: HighPriorityEvent }
   | { type: 'SNAPSHOT'; room: RoomSnapshot };

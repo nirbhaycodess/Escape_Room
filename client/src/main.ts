@@ -3,7 +3,7 @@ import './game.css';
 import { buildArena } from './arena';
 import { applyCorpsePose, applyReplicaVisual, createMedicAngelRig, createNunGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, yawToModelRotationY, type CharacterRig } from './characters';
 import { MatchClient } from './net';
-import type { DecoyReplica, DeathRemains, GhostId, RoomSnapshot, SurvivorClass, WorldEvent } from '../../shared/protocol';
+import type { DecoyReplica, DeathRemains, GhostId, HighPriorityEvent, RoomSnapshot, SurvivorClass, WorldEvent } from '../../shared/protocol';
 
 const GHOST_ID: GhostId = 'nun_phantom';
 const GHOST_LABEL = 'The Pale Nun';
@@ -72,12 +72,12 @@ const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerH
 function applyGraphicsTier(tier: GraphicsTier): void {
   gfxTier = tier;
   const dpr = window.devicePixelRatio || 1;
-  const maxRatio = tier === 'low' ? 1.0 : tier === 'med' ? 1.5 : 2.0;
+  const maxRatio = tier === 'low' ? 1.0 : tier === 'med' ? 1.25 : 1.5;
   renderer.setPixelRatio(Math.min(dpr, maxRatio));
   renderer.setSize(window.innerWidth, window.innerHeight);
   camera.far = tier === 'low' ? 52 : tier === 'med' ? 68 : 85;
   camera.updateProjectionMatrix();
-  const shadowSize = tier === 'high' ? 2048 : tier === 'med' ? 1024 : 512;
+  const shadowSize = tier === 'high' ? 1024 : 512;
   flashlight.shadow.mapSize.set(shadowSize, shadowSize);
 }
 camera.rotation.order = 'YXZ';
@@ -575,16 +575,56 @@ type ReplicaRigEntry = { rig: CharacterRig; fadeUntil: number };
 const replicaRigs = new Map<string, ReplicaRigEntry>();
 let latestRoom: RoomSnapshot | null = null;
 const localSmoothPos = new THREE.Vector3(SURVIVOR_SPAWNS[0].x, SURVIVOR_SPAWNS[0].y, SURVIVOR_SPAWNS[0].z);
+const localPredState: MotionState = { x: SURVIVOR_SPAWNS[0].x, y: SURVIVOR_SPAWNS[0].y, z: SURVIVOR_SPAWNS[0].z, vy: 0 };
 let localSmoothInitialized = false;
+type InterpSample = { t: number; x: number; y: number; z: number; yaw: number };
+const remoteBuffers = new Map<string, InterpSample[]>();
+const INTERP_DELAY_MS = 70;
+
+function pushRemoteSample(id: string, sample: InterpSample): void {
+  let buf = remoteBuffers.get(id);
+  if (!buf) {
+    buf = [];
+    remoteBuffers.set(id, buf);
+  }
+  const prev = buf[buf.length - 1];
+  if (prev && sample.t - prev.t < 8) return;
+  buf.push(sample);
+  if (buf.length > 10) buf.shift();
+}
+
+function sampleRemoteInterpolated(id: string, renderTime: number): InterpSample | null {
+  const buf = remoteBuffers.get(id);
+  if (!buf || buf.length === 0) return null;
+  if (buf.length === 1 || renderTime <= buf[0].t) return buf[0];
+  for (let i = 0; i < buf.length - 1; i++) {
+    const a = buf[i];
+    const b = buf[i + 1];
+    if (renderTime >= a.t && renderTime <= b.t) {
+      const span = Math.max(1, b.t - a.t);
+      const k = (renderTime - a.t) / span;
+      return {
+        t: renderTime,
+        x: a.x + (b.x - a.x) * k,
+        y: a.y + (b.y - a.y) * k,
+        z: a.z + (b.z - a.z) * k,
+        yaw: lerpAngle(a.yaw, b.yaw, k),
+      };
+    }
+  }
+  return buf[buf.length - 1];
+}
 
 function clearPlayerRigs(): void {
   for (const [id, entry] of playerRigs) {
     disposeRigEntry(entry.rig);
     entry.nameplate.material.map?.dispose();
     entry.nameplate.material.dispose();
+    scene.remove(entry.nameplate);
     updateHealedAuraFor(id, false, 0, 0, 0, 0);
   }
   playerRigs.clear();
+  remoteBuffers.clear();
   clearReplicaRigs();
   clearRemainsAndBlood();
   localSmoothInitialized = false;
@@ -1434,6 +1474,12 @@ network = new MatchClient(
     if (room.phase === 'LOBBY' && prevPhase !== 'LOBBY') {
       playedLureIds.clear();
       clearPlayerRigs();
+    } else if (room.phase === 'IN_MATCH') {
+      const sampleTime = performance.now();
+      for (const p of room.players) {
+        if (p.id === network.playerId || !p.role) continue;
+        pushRemoteSample(p.id, { t: sampleTime, x: p.x, y: p.y, z: p.z, yaw: p.yaw });
+      }
     }
     createJoin.style.display = 'none';
     roomView.style.display = 'grid';
@@ -1496,6 +1542,16 @@ network = new MatchClient(
   () => {
     clearPlayerRigs();
     latestRoom = null;
+  },
+  (ev: HighPriorityEvent) => {
+    if (ev.kind === 'knife_strike' && ev.hit) {
+      if (ev.actorId === network.playerId) hitMarkerTimer = 0.28;
+      spawnBloodBurst(ev.x, ev.y, ev.z, Boolean(ev.lethal));
+    } else if (ev.kind === 'player_killed') {
+      spawnBloodBurst(ev.x, ev.y, ev.z, true);
+    } else if (ev.kind === 'door_toggle') {
+      horrorAudio.playDoorSfx(ev.open);
+    }
   }
 );
 
@@ -1924,8 +1980,20 @@ function animate(now: number): void {
       const isLocal = p.id === network.playerId;
       const isHiddenByVeil = p.role === 'survivor' && p.invisibleUntil > serverTime && me?.role === 'ghost';
 
-      entry.rig.group.position.lerp(new THREE.Vector3(p.x, p.y, p.z), 0.35);
-      entry.rig.group.rotation.y = lerpAngle(entry.rig.group.rotation.y, yawToModelRotationY(p.yaw), 0.35);
+      // Smooth 70ms jitter-buffer interpolation for remote players
+      const interp = !isLocal ? sampleRemoteInterpolated(p.id, now - INTERP_DELAY_MS) : null;
+      const renderX = interp ? interp.x : p.x;
+      const renderY = interp ? interp.y : p.y;
+      const renderZ = interp ? interp.z : p.z;
+      const renderYaw = interp ? interp.yaw : p.yaw;
+
+      if (interp) {
+        entry.rig.group.position.set(renderX, renderY, renderZ);
+        entry.rig.group.rotation.y = yawToModelRotationY(renderYaw);
+      } else {
+        entry.rig.group.position.lerp(new THREE.Vector3(renderX, renderY, renderZ), 0.35);
+        entry.rig.group.rotation.y = lerpAngle(entry.rig.group.rotation.y, yawToModelRotationY(renderYaw), 0.35);
+      }
       entry.rig.group.scale.set(1, 1, 1);
       const nameplateVisible =
         !isLocal &&
@@ -1933,7 +2001,7 @@ function animate(now: number): void {
         (latestRoom.phase !== 'IN_MATCH' || !isHiddenByVeil);
       entry.rig.group.visible = nameplateVisible;
       entry.nameplate.visible = nameplateVisible;
-      entry.nameplate.position.set(p.x, p.y + 2.55, p.z);
+      entry.nameplate.position.set(renderX, renderY + 2.55, renderZ);
 
       const isHealPulseOn = latestRoom.healPulseUntil > serverTime;
       const isHealedTarget = isHealPulseOn && (latestRoom.lastHealedIds ?? []).includes(p.id);
@@ -1971,6 +2039,7 @@ function animate(now: number): void {
         entry.nameplate.material.dispose();
         scene.remove(entry.nameplate);
         playerRigs.delete(id);
+        remoteBuffers.delete(id);
         updateHealedAuraFor(id, false, 0, 0, 0, timeSec);
       }
     }
@@ -2067,11 +2136,37 @@ function animate(now: number): void {
         deathBanner.style.display = 'none';
       }
       const targetPos = new THREE.Vector3(me.x, me.y, me.z);
-      if (!localSmoothInitialized || localSmoothPos.distanceTo(targetPos) > 2.5) {
+      const canPredict =
+        me.status === 'ALIVE' &&
+        !isFrozen &&
+        !isHypnotized &&
+        me.teleportPendingUntil <= serverTime;
+      if (!localSmoothInitialized || localSmoothPos.distanceTo(targetPos) > 2.2) {
+        // Hard snap on initial spawn, teleport, or large desync
         localSmoothPos.copy(targetPos);
+        localPredState.x = me.x;
+        localPredState.y = me.y;
+        localPredState.z = me.z;
+        localPredState.vy = 0;
         localSmoothInitialized = true;
+      } else if (canPredict) {
+        // Client-side prediction using identical shared/map.ts physics
+        const predRadius = me.role === 'ghost' ? GHOST_RADIUS : SURVIVOR_RADIUS;
+        const predSpeed =
+          me.role === 'ghost'
+            ? (sprint ? 9.6 : GHOST_BASE_SPEED)
+            : (sprint ? 6.8 : SURVIVOR_BASE_SPEED);
+        stepCharacterPhysics(localPredState, moveX, 0, moveZ, predSpeed, predRadius, dt, false, remoteOpenDoors, false);
+        // Soft reconciliation lerp toward authoritative server position on small drift
+        localPredState.x += (me.x - localPredState.x) * 0.14;
+        localPredState.y += (me.y - localPredState.y) * 0.22;
+        localPredState.z += (me.z - localPredState.z) * 0.14;
+        localSmoothPos.set(localPredState.x, localPredState.y, localPredState.z);
       } else {
         localSmoothPos.lerp(targetPos, 0.42);
+        localPredState.x = localSmoothPos.x;
+        localPredState.y = localSmoothPos.y;
+        localPredState.z = localSmoothPos.z;
       }
       viewerX = localSmoothPos.x; viewerY = localSmoothPos.y; viewerZ = localSmoothPos.z;
       viewerYaw = yaw;
@@ -2655,14 +2750,16 @@ function animate(now: number): void {
     interactPrompt.textContent = nextPromptText;
   }
 
-  // Top-left HUD (desktop full info / mobile compact F0–F4 pill only!)
+  // Top-left HUD (desktop full info + live ping / mobile compact F0–F4 + ping pill!)
   const floorNum = getFloorFromY(viewerY);
-  const compactFloor = `F${floorNum}`;
+  const pingTag = online && network.pingMs !== null ? `${network.pingMs}ms` : '';
+  const compactFloor = pingTag ? `F${floorNum} • ${pingTag}` : `F${floorNum}`;
   if (floorBadge.textContent !== compactFloor) floorBadge.textContent = compactFloor;
   const classTag = online && me?.role === 'survivor' && me.survivorClass ? ` [${me.survivorClass.toUpperCase()}]` : '';
   const stateTag = isFrozen ? ' [FROZEN]' : isHypnotized ? ' [HYPNOTIZED]' : isInvisible ? ' [INVISIBLE]' : isWallPhasing ? ' [WALL PHASE]' : activeSpot ? ' [HIDDEN]' : '';
+  const hudPing = pingTag ? ` • ${pingTag}` : '';
   const nextHudText =
-    `${online ? 'ONLINE 4v1' : 'SOLO EXPLORE (Tab: switch)'} • ${FLOOR_NAMES[floorNum]} (y=${viewerY.toFixed(1)}m)\n` +
+    `${online ? 'ONLINE 4v1' : 'SOLO EXPLORE (Tab: switch)'}${hudPing} • ${FLOOR_NAMES[floorNum]} (y=${viewerY.toFixed(1)}m)\n` +
     `Role: ${role.toUpperCase()}${classTag}${stateTag}`;
   if (nextHudText !== lastHudText) {
     lastHudText = nextHudText;
