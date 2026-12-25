@@ -210,17 +210,41 @@ button {
   z-index: 9;
   pointer-events: none;
   display: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.er-joy-zone {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 48%;
+  height: 100%;
+  pointer-events: auto;
+  touch-action: none;
+  z-index: 2;
 }
 
 .er-look-zone {
   position: fixed;
   top: 0;
   right: 0;
-  width: 50%;
+  width: 52%;
   height: 100%;
   pointer-events: auto;
   touch-action: none;
   z-index: 1;
+}
+
+.er-touch-layer.er-left-handed .er-joy-zone {
+  left: auto;
+  right: 0;
+}
+
+.er-touch-layer.er-left-handed .er-look-zone {
+  right: auto;
+  left: 0;
 }
 
 .er-joy-base {
@@ -257,17 +281,46 @@ button {
   right: max(18px, env(safe-area-inset-right));
   bottom: max(28px, env(safe-area-inset-bottom));
   display: grid;
-  gap: 8px;
+  gap: 12px;
   justify-items: end;
   pointer-events: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
   z-index: 4;
 }
 
 .er-touch-row {
   display: flex;
-  gap: 8px;
+  gap: 12px;
   align-items: center;
   justify-content: flex-end;
+}
+
+.er-touch-layer.er-left-handed .er-joy-base {
+  left: auto;
+  right: max(18px, calc(env(safe-area-inset-right) + 12px));
+}
+
+.er-touch-layer.er-left-handed .er-touch-actions {
+  right: auto;
+  left: max(14px, calc(env(safe-area-inset-left) + 10px));
+  justify-items: start;
+}
+
+.er-touch-layer.er-left-handed .er-touch-row {
+  justify-content: flex-start;
+  flex-direction: row-reverse;
+}
+
+.er-joy-base.floating {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 100ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.er-joy-base.floating.active {
+  opacity: 1;
 }
 
 .er-touch-help {
@@ -539,8 +592,61 @@ body.er-mobile-play .er-mobile-drawer {
 }
 
 body.er-mobile-play .er-mobile-drawer.open {
+  display: grid;
+  gap: 8px;
+  position: fixed;
+  top: calc(max(8px, env(safe-area-inset-top)) + 38px);
+  left: max(8px, env(safe-area-inset-left));
+  width: min(296px, calc(100vw - max(16px, env(safe-area-inset-left) + env(safe-area-inset-right))));
+  max-height: calc(100dvh - 58px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(5, 11, 11, 0.94);
+  border: 1px solid rgba(94, 234, 212, 0.4);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
+  touch-action: pan-y;
+}
+
+.er-sensi-pills {
   display: flex;
   flex-wrap: wrap;
+  gap: 6px;
+}
+
+.er-sensi-panel {
+  display: grid;
+  gap: 7px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(94, 234, 212, 0.18);
+  font: 700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #ccfbf1;
+}
+
+.er-sensi-row {
+  display: grid;
+  grid-template-columns: 74px 1fr 38px;
+  align-items: center;
+  gap: 8px;
+}
+
+.er-sensi-row input[type='range'] {
+  width: 100%;
+  min-height: 24px;
+  accent-color: #2dd4bf;
+  touch-action: pan-x;
+}
+
+.er-sensi-row span {
+  text-align: right;
+  color: #5eead4;
+}
+
+.er-sensi-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 body.er-mobile-play .er-hp-wrap {
@@ -568,7 +674,7 @@ body.er-mobile-play .er-ability-bar {
   }
 
   .er-look-zone {
-    width: 58%;
+    width: 52%;
     background: none;
   }
 
@@ -585,6 +691,11 @@ body.er-mobile-play .er-ability-bar {
     letter-spacing: 0.06em;
     pointer-events: none;
     animation: er-hint-fade 4.5s ease forwards;
+  }
+
+  .er-touch-layer.er-left-handed .er-look-zone::after {
+    left: auto;
+    right: 16px;
   }
 
   /* Compact, translucent left-thumb analog joystick with outer sprint ring */
@@ -629,13 +740,13 @@ body.er-mobile-play .er-ability-bar {
     box-shadow: 0 3px 12px rgba(0, 0, 0, 0.55);
   }
 
-  /* Open, borderless thumb-arc cluster anchored tight to bottom-right */
+  /* Open, borderless thumb-arc cluster anchored tight to bottom-right (>=12px spacing) */
   .er-touch-actions {
     width: auto;
-    right: max(12px, calc(env(safe-area-inset-right) + 8px));
-    bottom: max(12px, calc(env(safe-area-inset-bottom) + 8px));
+    right: max(14px, calc(env(safe-area-inset-right) + 10px));
+    bottom: max(14px, calc(env(safe-area-inset-bottom) + 10px));
     display: grid;
-    gap: 8px;
+    gap: 12px;
     padding: 0;
     border: 0;
     background: none;
@@ -647,7 +758,7 @@ body.er-mobile-play .er-ability-bar {
   .er-touch-row {
     width: auto;
     display: flex;
-    gap: 8px;
+    gap: 12px;
     align-items: flex-end;
     justify-content: flex-end;
   }
@@ -738,8 +849,8 @@ body.er-mobile-play .er-ability-bar {
   }
 }
 
-/* Tablet ergonomic sizing (768–1280px landscape) */
-@media (pointer: coarse) and (min-width: 768px) {
+/* Tablet ergonomic sizing (true tablets >= 768x520, not short landscape phones like 844x390) */
+@media (pointer: coarse) and (min-width: 768px) and (min-height: 520px) {
   .er-joy-base {
     width: 142px;
     height: 142px;
@@ -756,11 +867,11 @@ body.er-mobile-play .er-ability-bar {
   .er-touch-actions {
     right: max(22px, calc(env(safe-area-inset-right) + 16px));
     bottom: max(22px, calc(env(safe-area-inset-bottom) + 16px));
-    gap: 11px;
+    gap: 12px;
   }
 
   .er-touch-row {
-    gap: 11px;
+    gap: 12px;
   }
 
   .er-tbtn {
@@ -780,6 +891,14 @@ body.er-mobile-play .er-ability-bar {
   }
 }
 
+/* Keep radar compact on short landscape smartphones (e.g. 844x390, 932x430) */
+@media (pointer: coarse) and (max-height: 480px) {
+  .er-radar {
+    width: 108px;
+    height: 108px;
+  }
+}
+
 /* Extra compact phones in landscape (<= 700px wide) */
 @media (pointer: coarse) and (max-width: 700px) and (orientation: landscape) {
   .er-joy-base {
@@ -796,24 +915,24 @@ body.er-mobile-play .er-ability-bar {
   }
 
   .er-touch-actions {
-    right: max(8px, calc(env(safe-area-inset-right) + 6px));
-    bottom: max(8px, calc(env(safe-area-inset-bottom) + 6px));
-    gap: 6px;
+    right: max(10px, calc(env(safe-area-inset-right) + 6px));
+    bottom: max(10px, calc(env(safe-area-inset-bottom) + 6px));
+    gap: 8px;
   }
 
   .er-touch-row {
-    gap: 6px;
+    gap: 8px;
   }
 
   .er-tbtn {
-    min-width: 48px;
-    min-height: 48px;
-    font-size: 8.5px;
+    min-width: 52px;
+    min-height: 52px;
+    font-size: 9px;
   }
 
   .er-tbtn.primary {
-    min-width: 60px;
-    min-height: 60px;
-    font-size: 9.5px;
+    min-width: 62px;
+    min-height: 62px;
+    font-size: 10px;
   }
 }

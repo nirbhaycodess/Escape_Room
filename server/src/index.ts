@@ -1093,7 +1093,7 @@ function handleGhostFire(r: Room, g: Player, ss: Player[]): void {
     const dist = Math.hypot(dx, dy, dz);
     if (dist > KNIFE_REACH) continue;
     const hDist = Math.hypot(dx, dz);
-    if (hDist > 0.95) {
+    if (hDist > 0.55) {
       const dot = (dx * fwdX + dz * fwdZ) / hDist;
       if (dot < KNIFE_MIN_DOT) continue;
     }
@@ -1116,7 +1116,7 @@ function handleGhostFire(r: Room, g: Player, ss: Player[]): void {
     if (dist > KNIFE_REACH) continue;
 
     const hDist = Math.hypot(dx, dz);
-    if (hDist > 0.95) {
+    if (hDist > 0.55) {
       const dot = (dx * fwdX + dz * fwdZ) / hDist;
       if (dot < KNIFE_MIN_DOT) continue; // Forward facing/cone validation
     }

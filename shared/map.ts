@@ -124,6 +124,7 @@ export const INTERIOR_MAX_X = BUILDING_HALF_W - OUTER_THICK / 2;
 export const INTERIOR_MAX_Z = BUILDING_HALF_D - OUTER_THICK / 2;
 
 export const PLAYER_HEIGHT = 2.0;
+export const MIN_PLAYER_RADIUS = 0.35;
 export const SURVIVOR_RADIUS = 0.46;
 export const GHOST_RADIUS = 0.52;
 export const SURVIVOR_EYE_HEIGHT = 1.65;
@@ -653,7 +654,7 @@ export function getSupportHeight(x: number, z: number, currentY: number, radius 
     }
   }
   for (const stair of STAIRS) {
-    const sy = getStairElevation(stair, x, z, 0.14);
+    const sy = getStairElevation(stair, x, z, 0.22);
     if (sy !== null && sy <= currentY + STEP_UP_HEIGHT && sy > bestY) bestY = sy;
   }
   return bestY;
@@ -696,17 +697,18 @@ export function resolveWallCollisions(
   openDoors?: Set<string>,
   wallPhase = false
 ): void {
+  const clearR = Math.max(MIN_PLAYER_RADIUS, radius);
   // Always keep every player strictly inside the outer house perimeter!
-  pos.x = Math.max(-INTERIOR_MAX_X + radius, Math.min(INTERIOR_MAX_X - radius, pos.x));
-  pos.z = Math.max(-INTERIOR_MAX_Z + radius, Math.min(INTERIOR_MAX_Z - radius, pos.z));
+  pos.x = Math.max(-INTERIOR_MAX_X + clearR, Math.min(INTERIOR_MAX_X - clearR, pos.x));
+  pos.z = Math.max(-INTERIOR_MAX_Z + clearR, Math.min(INTERIOR_MAX_Z - clearR, pos.z));
   for (const b of WALL_BOXES) {
     if (wallPhase && b.kind !== 'outer') continue;
-    pushOutBox(pos, radius, b);
+    pushOutBox(pos, clearR, b);
   }
   if (!wallPhase) {
     for (const d of DOORS) {
       if (openDoors && openDoors.has(d.id)) continue;
-      pushOutBox(pos, radius, d);
+      pushOutBox(pos, clearR, d);
     }
   }
 }
@@ -730,22 +732,39 @@ export function stepCharacterPhysics(
   openDoors?: Set<string>,
   wallPhase = false
 ): void {
-  state.x += moveX * speed * dt;
-  state.z += moveZ * speed * dt;
-  resolveWallCollisions(state, radius, openDoors, wallPhase);
-  resolveWallCollisions(state, radius, openDoors, wallPhase);
+  const clearR = Math.max(MIN_PLAYER_RADIUS, radius);
+  const dxTotal = moveX * speed * dt;
+  const dzTotal = moveZ * speed * dt;
+  const distTotal = Math.hypot(dxTotal, dzTotal);
+  // Sub-step horizontal motion (<= 0.16m/step) so sprints & lag spikes never snag or tunnel railings/walls
+  const steps = Math.max(1, Math.min(8, Math.ceil(distTotal / 0.16)));
+  const stepX = dxTotal / steps;
+  const stepZ = dzTotal / steps;
+  for (let s = 0; s < steps; s++) {
+    state.x += stepX;
+    state.z += stepZ;
+    resolveWallCollisions(state, clearR, openDoors, wallPhase);
+  }
+  resolveWallCollisions(state, clearR, openDoors, wallPhase);
 
-  const groundY = getSupportHeight(state.x, state.z, state.y, radius);
+  const groundY = getSupportHeight(state.x, state.z, state.y, clearR);
   if (antiGravActive) {
     state.vy = 0;
     const prevY = state.y;
     let nextY = prevY + moveY * ANTIGRAV_FLOAT_SPEED * dt;
+    // Clamp Anti-Gravity lift cleanly between current floor slab and ceiling slab clearance
+    const headMargin = PLAYER_HEIGHT;
+    const slabPad = Math.max(0.12, clearR * 0.4);
     if (nextY > prevY) {
-      const headMargin = PLAYER_HEIGHT;
       for (const slab of FLOOR_SLABS) {
         if (slab.floor === 0) continue;
-        if (state.x > slab.minX + 0.12 && state.x < slab.maxX - 0.12 && state.z > slab.minZ + 0.12 && state.z < slab.maxZ - 0.12) {
-          if (slab.bottomY >= prevY + 0.4 && prevY + headMargin <= slab.bottomY + 0.35 && nextY + headMargin > slab.bottomY) {
+        if (
+          state.x > slab.minX + slabPad &&
+          state.x < slab.maxX - slabPad &&
+          state.z > slab.minZ + slabPad &&
+          state.z < slab.maxZ - slabPad
+        ) {
+          if (slab.bottomY >= prevY + 0.35 && prevY + headMargin <= slab.bottomY + 0.35 && nextY + headMargin > slab.bottomY) {
             nextY = slab.bottomY - headMargin;
           }
         }
@@ -753,10 +772,12 @@ export function stepCharacterPhysics(
     }
     state.y = Math.max(groundY, Math.min(MAX_GHOST_Y, nextY));
   } else {
-    const isNearGround = state.y <= groundY + 0.08 && state.vy <= 0;
-    const isSteppingDownRamp = state.y > groundY && state.y - groundY <= 0.48 && state.vy >= -2.5;
+    const isNearGround = state.y <= groundY + 0.09 && state.vy <= 0;
+    const isSteppingDownRamp = state.y > groundY && state.y - groundY <= 0.55 && state.vy >= -2.8;
     if (isNearGround || isSteppingDownRamp) {
-      state.y = groundY;
+      state.y = Math.abs(state.y - groundY) <= 0.06
+        ? groundY
+        : state.y + (groundY - state.y) * Math.min(1, dt * 22);
       state.vy = 0;
     } else {
       state.vy -= GRAVITY * dt;

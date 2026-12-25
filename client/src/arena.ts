@@ -181,7 +181,7 @@ class BoxBatcher {
     }
     mesh.instanceMatrix.needsUpdate = true;
     mesh.castShadow = false;
-    mesh.receiveShadow = false;
+    mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     scene.add(mesh);
     return mesh;
@@ -312,6 +312,195 @@ function createTealPlasterWainscotPBR(): PBRSet {
 }
 
 /**
+ * Warm-amber scuffed herringbone/parquet flooring for Floor 1 Dining & Kitchen wing
+ */
+function createWarmParquetPBR(): PBRSet {
+  const size = 256;
+  const rng = mulberry32(252);
+  const [albedoC, a] = createCanvas(size);
+  const [roughC, r] = createCanvas(size);
+  const [bumpC, b] = createCanvas(size);
+
+  a.fillStyle = '#382718';
+  a.fillRect(0, 0, size, size);
+  r.fillStyle = '#b4b4b4';
+  r.fillRect(0, 0, size, size);
+  b.fillStyle = '#7e7e7e';
+  b.fillRect(0, 0, size, size);
+
+  const cell = 64;
+  for (let gx = 0; gx < size; gx += cell) {
+    for (let gy = 0; gy < size; gy += cell) {
+      const horiz = ((gx / cell) + (gy / cell)) % 2 === 0;
+      const strips = 4;
+      const sw = cell / strips;
+      for (let s = 0; s < strips; s++) {
+        const tone = Math.floor((rng() - 0.5) * 24);
+        a.fillStyle = `rgb(${84 + tone}, ${56 + Math.floor(tone * 0.72)}, ${33 + Math.floor(tone * 0.5)})`;
+        const rv = 132 + Math.floor(rng() * 58);
+        r.fillStyle = `rgb(${rv},${rv},${rv})`;
+        if (horiz) {
+          a.fillRect(gx + 1, gy + s * sw + 1, cell - 2, sw - 2);
+          r.fillRect(gx + 1, gy + s * sw + 1, cell - 2, sw - 2);
+          a.fillStyle = 'rgba(20, 12, 6, 0.58)';
+          a.fillRect(gx, gy + s * sw, cell, 1.5);
+          b.fillStyle = '#222222';
+          b.fillRect(gx, gy + s * sw, cell, 2);
+        } else {
+          a.fillRect(gx + s * sw + 1, gy + 1, sw - 2, cell - 2);
+          r.fillRect(gx + s * sw + 1, gy + 1, sw - 2, cell - 2);
+          a.fillStyle = 'rgba(20, 12, 6, 0.58)';
+          a.fillRect(gx + s * sw, gy, 1.5, cell);
+          b.fillStyle = '#222222';
+          b.fillRect(gx + s * sw, gy, 2, cell);
+        }
+      }
+    }
+  }
+  for (let i = 0; i < 70; i++) {
+    a.strokeStyle = 'rgba(18, 12, 8, 0.25)';
+    a.lineWidth = 0.8 + rng() * 1.1;
+    const x = rng() * size;
+    const y = rng() * size;
+    a.beginPath();
+    a.moveTo(x, y);
+    a.lineTo(x + (rng() - 0.5) * 32, y + (rng() - 0.5) * 16);
+    a.stroke();
+  }
+
+  return {
+    map: makeTex(albedoC, true, true),
+    roughnessMap: makeTex(roughC, false, true),
+    bumpMap: makeTex(bumpC, false, true),
+  };
+}
+
+/**
+ * Dark worn timber stair treads with pale scuffed nosing edges
+ */
+function createStairWoodPBR(): PBRSet {
+  const size = 256;
+  const rng = mulberry32(288);
+  const [albedoC, a] = createCanvas(size);
+  const [roughC, r] = createCanvas(size);
+  const [bumpC, b] = createCanvas(size);
+
+  a.fillStyle = '#261d16';
+  a.fillRect(0, 0, size, size);
+  r.fillStyle = '#c4c4c4';
+  r.fillRect(0, 0, size, size);
+  b.fillStyle = '#828282';
+  b.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 95; i++) {
+    const y = rng() * size;
+    a.fillStyle = rng() > 0.45 ? 'rgba(14, 10, 7, 0.42)' : 'rgba(84, 62, 42, 0.2)';
+    a.fillRect(0, y, size, 1 + rng() * 2.5);
+    b.fillStyle = rng() > 0.5 ? '#606060' : '#a4a4a4';
+    b.fillRect(0, y, size, 1.5);
+  }
+  // Scuffed pale foot-traffic band down the center of stair treads
+  const wear = a.createLinearGradient(0, 0, size, 0);
+  wear.addColorStop(0, 'rgba(110,92,72,0)');
+  wear.addColorStop(0.5, 'rgba(128,108,86,0.22)');
+  wear.addColorStop(1, 'rgba(110,92,72,0)');
+  a.fillStyle = wear;
+  a.fillRect(0, 0, size, size);
+  r.fillStyle = 'rgba(105,105,105,0.45)';
+  r.fillRect(size * 0.22, 0, size * 0.56, size);
+
+  return {
+    map: makeTex(albedoC, true, true),
+    roughnessMap: makeTex(roughC, false, true),
+    bumpMap: makeTex(bumpC, false, true),
+  };
+}
+
+/**
+ * Glossy wet crimson blood pool PBR (shared texture set with irregular splatter edges)
+ */
+export function createBloodPoolPBR(): PBRSet {
+  const size = 256;
+  const rng = mulberry32(991);
+  const [albedoC, a] = createCanvas(size);
+  const [roughC, r] = createCanvas(size);
+  const [bumpC, b] = createCanvas(size);
+
+  a.clearRect(0, 0, size, size);
+  r.fillStyle = '#e0e0e0';
+  r.fillRect(0, 0, size, size);
+  b.fillStyle = '#606060';
+  b.fillRect(0, 0, size, size);
+
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+
+  // Irregular organic puddle silhouette
+  const drawBlob = (ctx: CanvasRenderingContext2D, radScale: number, fill: string) => {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    const pts = 26;
+    for (let i = 0; i <= pts; i++) {
+      const ang = (i / pts) * Math.PI * 2;
+      const wobble = 0.78 + 0.16 * Math.sin(ang * 3 + 0.8) + 0.1 * Math.cos(ang * 5 - 0.5);
+      const rad = size * 0.36 * radScale * wobble;
+      const px = cx + Math.cos(ang) * rad;
+      const py = cy + Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  drawBlob(a, 1.0, 'rgba(72, 4, 10, 0.94)');
+  drawBlob(a, 0.74, 'rgba(98, 6, 14, 0.97)');
+  drawBlob(a, 0.42, 'rgba(42, 2, 6, 0.98)');
+
+  // Outer coagulated droplets / spatters
+  for (let i = 0; i < 36; i++) {
+    const ang = rng() * Math.PI * 2;
+    const dist = size * (0.28 + rng() * 0.18);
+    const rad = 2 + rng() * 9;
+    const px = cx + Math.cos(ang) * dist;
+    const py = cy + Math.sin(ang) * dist;
+    a.fillStyle = `rgba(${56 + Math.floor(rng() * 38)}, 3, 9, ${0.72 + rng() * 0.25})`;
+    a.beginPath();
+    a.arc(px, py, rad, 0, Math.PI * 2);
+    a.fill();
+    r.fillStyle = '#383838';
+    r.beginPath();
+    r.arc(px, py, rad, 0, Math.PI * 2);
+    r.fill();
+    b.fillStyle = '#c8c8c8';
+    b.beginPath();
+    b.arc(px, py, rad, 0, Math.PI * 2);
+    b.fill();
+  }
+
+  // Wet low-roughness glossy interior vs matte dried rim
+  const rGrad = r.createRadialGradient(cx, cy, 8, cx, cy, size * 0.42);
+  rGrad.addColorStop(0, '#181818');
+  rGrad.addColorStop(0.65, '#3a3a3a');
+  rGrad.addColorStop(1, '#c8c8c8');
+  r.fillStyle = rGrad;
+  r.fillRect(0, 0, size, size);
+
+  const bGrad = b.createRadialGradient(cx, cy, 6, cx, cy, size * 0.38);
+  bGrad.addColorStop(0, '#d8d8d8');
+  bGrad.addColorStop(0.75, '#a8a8a8');
+  bGrad.addColorStop(1, '#585858');
+  b.fillStyle = bGrad;
+  b.fillRect(0, 0, size, size);
+
+  return {
+    map: makeTex(albedoC, true, false),
+    roughnessMap: makeTex(roughC, false, false),
+    bumpMap: makeTex(bumpC, false, false),
+  };
+}
+
+/**
  * Dusty slate-grey & weathered teal-ash wooden floorboards with plaster dust speckles
  */
 function createDustyWoodFloorPBR(): PBRSet {
@@ -368,6 +557,7 @@ function createDustyWoodFloorPBR(): PBRSet {
   };
 }
 
+
 /**
  * Weathered dusty sage-grey foyer checkerboard tiles
  */
@@ -423,6 +613,7 @@ function createAgedTilePBR(): PBRSet {
     bumpMap: makeTex(bumpC, false, true),
   };
 }
+
 
 /**
  * Iconic faded teal-painted paneled Victorian door texture (matches photo!)
@@ -535,6 +726,7 @@ function createRustedIronPBR(): PBRSet {
   };
 }
 
+
 function createDarkAgedWoodPBR(): PBRSet {
   const size = 128;
   const rng = mulberry32(505);
@@ -561,6 +753,7 @@ function createDarkAgedWoodPBR(): PBRSet {
     bumpMap: makeTex(bumpC, false, true),
   };
 }
+
 
 function createLabConcretePBR(): PBRSet {
   const size = 256;
@@ -600,6 +793,7 @@ function createLabConcretePBR(): PBRSet {
     bumpMap: makeTex(bumpC, false, true),
   };
 }
+
 
 /**
  * Draped lace-like dusty cobweb & tattered cheesecloth spiderweb alpha texture!
@@ -914,9 +1108,11 @@ function buildHidingSpotVisual(
 }
 
 export function buildArena(scene: THREE.Scene): ArenaHandles {
-  // ---- SHARED PBR TEXTURES (matching peeling teal haunted mansion aesthetic!) ----
+  // ---- SHARED PBR TEXTURES (reused across Floors 0â€“4 to keep draw calls & VRAM low!) ----
   const wallPBR = createTealPlasterWainscotPBR();
   const woodFloorPBR = createDustyWoodFloorPBR();
+  const parquetFloorPBR = createWarmParquetPBR();
+  const stairWoodPBR = createStairWoodPBR();
   const tilePBR = createAgedTilePBR();
   const tealDoorPBR = createPaneledTealDoorPBR();
   const ironPBR = createRustedIronPBR();
@@ -924,20 +1120,29 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
   const labPBR = createLabConcretePBR();
   const cobwebTex = createCobwebTexture();
 
-  const plasterMat = new THREE.MeshStandardMaterial({
-    map: wallPBR.map,
-    roughnessMap: wallPBR.roughnessMap,
-    bumpMap: wallPBR.bumpMap,
-    bumpScale: 0.055,
-    roughness: 0.92,
-    metalness: 0.03,
-  });
+  // Floor-specific wall materials reusing the SAME wallPBR CanvasTexture triplet!
+  const floorWallMats = [
+    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.055, color: 0xd0deda, roughness: 0.92, metalness: 0.03 }), // F0: dim cellar/lobby
+    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.05, color: 0xe6cda6, roughness: 0.88, metalness: 0.03 }),  // F1: warm-amber dining/kitchen
+    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.055, color: 0xcdc0aa, roughness: 0.91, metalness: 0.03 }), // F2: dusty library/guest
+    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.05, color: 0xaac9c2, roughness: 0.89, metalness: 0.04 }),  // F3: cold slate asylum ward
+    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.06, color: 0xa4a99d, roughness: 0.94, metalness: 0.03 }),  // F4: raftered attic/loft
+  ];
+  const plasterMat = floorWallMats[0];
   const tileFloorMat = new THREE.MeshStandardMaterial({
     map: tilePBR.map,
     roughnessMap: tilePBR.roughnessMap,
     bumpMap: tilePBR.bumpMap,
     bumpScale: 0.04,
     roughness: 0.84,
+    metalness: 0.04,
+  });
+  const parquetFloorMat = new THREE.MeshStandardMaterial({
+    map: parquetFloorPBR.map,
+    roughnessMap: parquetFloorPBR.roughnessMap,
+    bumpMap: parquetFloorPBR.bumpMap,
+    bumpScale: 0.045,
+    roughness: 0.78,
     metalness: 0.04,
   });
   const woodFloorMat = new THREE.MeshStandardMaterial({
@@ -948,11 +1153,21 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     roughness: 0.88,
     metalness: 0.04,
   });
+  const stairWoodMat = new THREE.MeshStandardMaterial({
+    map: stairWoodPBR.map,
+    roughnessMap: stairWoodPBR.roughnessMap,
+    bumpMap: stairWoodPBR.bumpMap,
+    bumpScale: 0.055,
+    roughness: 0.82,
+    metalness: 0.04,
+  });
   const labFloorMat = new THREE.MeshStandardMaterial({
     map: labPBR.map,
     roughnessMap: labPBR.roughnessMap,
-    roughness: 0.94,
-    metalness: 0.04,
+    bumpMap: labPBR.bumpMap,
+    bumpScale: 0.045,
+    roughness: 0.9,
+    metalness: 0.05,
   });
   const tealDoorMat = new THREE.MeshStandardMaterial({
     map: tealDoorPBR.map,
@@ -965,12 +1180,16 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
   const darkWoodMat = new THREE.MeshStandardMaterial({
     map: darkWoodPBR.map,
     roughnessMap: darkWoodPBR.roughnessMap,
+    bumpMap: darkWoodPBR.bumpMap,
+    bumpScale: 0.045,
     roughness: 0.88,
     metalness: 0.05,
   });
   const ironMat = new THREE.MeshStandardMaterial({
     map: ironPBR.map,
     roughnessMap: ironPBR.roughnessMap,
+    bumpMap: ironPBR.bumpMap,
+    bumpScale: 0.05,
     color: 0x4b5250,
     roughness: 0.66,
     metalness: 0.6,
@@ -984,6 +1203,15 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     color: 0x353c38,
     roughness: 0.98,
     side: THREE.DoubleSide,
+  });
+  const curtainMat = new THREE.MeshStandardMaterial({
+    color: 0x4a2a2c,
+    roughness: 0.95,
+    side: THREE.DoubleSide,
+  });
+  const bookSpineMat = new THREE.MeshStandardMaterial({
+    color: 0x5c362c,
+    roughness: 0.88,
   });
 
   // Single shared cobweb drape material (zero lag, incredible eerie mood!)
@@ -1006,11 +1234,13 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
   // InstancedMesh batchers keep draw calls minimal!
   const ironBatch = new BoxBatcher(ironMat);
   const woodTrimBatch = new BoxBatcher(darkWoodMat);
-  const woodTreadBatch = new BoxBatcher(woodFloorMat);
+  const woodTreadBatch = new BoxBatcher(stairWoodMat);
   const metalTreadBatch = new BoxBatcher(ironMat);
   const crateBatch = new BoxBatcher(crateMat);
+  const bookSpineBatch = new BoxBatcher(bookSpineMat);
+  const pillarBatch = new BoxBatcher(labFloorMat);
 
-  // ---- 1. FLOOR SLABS (4 floors) ----
+  // ---- 1. FLOOR SLABS (all 5 floors with floor-specific PBR surfaces!) ----
   for (const slab of FLOOR_SLABS) {
     const w = slab.maxX - slab.minX;
     const d = slab.maxZ - slab.minZ;
@@ -1018,12 +1248,18 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     const mat =
       slab.floor === 0
         ? tileFloorMat
-        : slab.floor === 1 || slab.floor === 3
-          ? woodFloorMat
-          : labFloorMat;
-    const tileScale = slab.floor === 0 ? 2.6 : slab.floor === 2 ? 3.4 : 2.8;
+        : slab.floor === 1
+          ? parquetFloorMat
+          : slab.floor === 2
+            ? woodFloorMat
+            : slab.floor === 3
+              ? labFloorMat
+              : stairWoodMat;
+    const tileScale = slab.floor === 0 ? 2.6 : slab.floor === 1 ? 2.4 : slab.floor === 3 ? 3.2 : 2.8;
     const mesh = new THREE.Mesh(makeWorldBox(w, h, d, tileScale), mat);
     mesh.position.set((slab.minX + slab.maxX) * 0.5, (slab.bottomY + slab.topY) * 0.5, (slab.minZ + slab.maxZ) * 0.5);
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
     scene.add(mesh);
   }
 
@@ -1034,7 +1270,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
   roof.position.set(0, ROOF_Y + 0.1, 0);
   scene.add(roof);
 
-  // ---- 2. WALLS (peeling teal plaster + wainscoting!), RAILINGS & UNDER-STAIR PANELING ----
+  // ---- 2. WALLS (floor-tinted peeling plaster + wainscoting!), RAILINGS & UNDER-STAIR PANELING ----
   for (const b of WALL_BOXES) {
     const w = b.maxX - b.minX;
     const h = b.maxY - b.minY;
@@ -1069,11 +1305,17 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     }
 
     // Stretch V=1 so wainscoting sits on the bottom & peeling plaster sits on top of EVERY wall!
-    const mesh = new THREE.Mesh(makeWorldBox(w, h, d, 3.6, true), plasterMat);
+    const mesh = new THREE.Mesh(makeWorldBox(w, h, d, 3.6, true), floorWallMats[b.floor] ?? plasterMat);
     mesh.position.set(cx, cy, cz);
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
     scene.add(mesh);
 
     woodTrimBatch.add(cx, b.minY + 0.09, cz, w + 0.04, 0.18, d + 0.04);
+    // Floor 0 recessed cellar baseboard crown trim
+    if (b.floor === 0) {
+      woodTrimBatch.add(cx, b.minY + 0.22, cz, w + 0.06, 0.05, d + 0.06);
+    }
   }
 
   // ---- 3. DOORFRAMES & PANELED TEAL SWINGING DOORS ----
@@ -1091,16 +1333,18 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
         woodTrimBatch.add(df.x + side * (df.width / 2 - postW * 0.35), df.y + postH / 2, df.z, postW, postH, thick);
       }
       woodTrimBatch.add(df.x, df.y + postH + 0.06, df.z, df.width + 0.22, 0.2, thick + 0.05);
-      const transom = new THREE.Mesh(makeWorldBox(df.width, fillH, 0.4, 3.4, true), plasterMat);
+      const transom = new THREE.Mesh(makeWorldBox(df.width, fillH, 0.4, 3.4, true), floorWallMats[df.floor] ?? plasterMat);
       transom.position.set(df.x, df.y + postH + 0.15 + fillH / 2, df.z);
+      transom.receiveShadow = true;
       scene.add(transom);
     } else {
       for (const side of [-1, 1]) {
         woodTrimBatch.add(df.x, df.y + postH / 2, df.z + side * (df.width / 2 - postW * 0.35), thick, postH, postW);
       }
       woodTrimBatch.add(df.x, df.y + postH + 0.06, df.z, thick + 0.05, 0.2, df.width + 0.22);
-      const transom = new THREE.Mesh(makeWorldBox(0.4, fillH, df.width, 3.4, true), plasterMat);
+      const transom = new THREE.Mesh(makeWorldBox(0.4, fillH, df.width, 3.4, true), floorWallMats[df.floor] ?? plasterMat);
       transom.position.set(df.x, df.y + postH + 0.15 + fillH / 2, df.z);
+      transom.receiveShadow = true;
       scene.add(transom);
     }
 
@@ -1333,9 +1577,26 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     hidingSpots.set(spot.id, visual);
   }
 
-  // ---- 10. ENVIRONMENTAL HORROR PROPS (all batched!) ----
+  // ---- 10. FLOOR-SPECIFIC HORROR ARCHITECTURE & PROPS (all batched!) ----
   const addBookshelf = (x: number, floor: 0 | 1 | 2 | 3 | 4, z: number, rotY: number) => {
-    woodTrimBatch.add(x, floor * 4.0 + 1.18, z, 1.8, 2.35, 0.45, 0, rotY, 0);
+    const baseY = floor * 4.0;
+    woodTrimBatch.add(x, baseY + 1.18, z, 1.8, 2.35, 0.45, 0, rotY, 0);
+    // Add aged book spine rows for silhouettes on library & study shelves
+    const cos = Math.cos(rotY);
+    const sin = Math.sin(rotY);
+    for (let row = 0; row < 3; row++) {
+      bookSpineBatch.add(
+        x + sin * 0.2,
+        baseY + 0.6 + row * 0.62,
+        z + cos * 0.2,
+        1.52,
+        0.34,
+        0.1,
+        0,
+        rotY,
+        0
+      );
+    }
   };
   const addBrokenTable = (x: number, floor: 0 | 1 | 2 | 3 | 4, z: number, rotY: number, tilt = 0) => {
     const baseY = floor * 4.0;
@@ -1359,6 +1620,70 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     crateBatch.add(x, floor * 4.0 + size * 0.5, z, size, size, size, 0, rotY, 0);
   };
 
+  // Floor 0: Dim Lobby/Cellar Entry â€” flickering warm-amber foyer sconces framing stairs
+  const sconceMats: THREE.MeshBasicMaterial[] = [];
+  for (const [sx, sz] of [[-4.8, 12.6], [4.8, 12.6], [-4.8, 6.2], [4.8, 6.2]]) {
+    ironBatch.add(sx, 2.25, sz, 0.16, 0.36, 0.16);
+    const sMat = new THREE.MeshBasicMaterial({ color: 0xf6b96c });
+    sconceMats.push(sMat);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), sMat);
+    bulb.position.set(sx, 2.48, sz);
+    scene.add(bulb);
+  }
+  flickerLights.push({
+    x: 0,
+    y: 2.5,
+    z: 11.4,
+    tint: 0xf6b96c,
+    isBroken: true,
+    baseIntensity: 7.5,
+    fixtureMat: sconceMats[0],
+    seed: 42.1,
+    nextBurst: 1.2,
+    burstTimer: 0,
+    mult: 0.72,
+  });
+
+  // Floor 1: Warm-Amber Dining/Kitchen Wing â€” dining table & pantry shelving silhouettes
+  addBrokenTable(-10.8, 1, 10.6, 0, 0);
+  addBookshelf(-13.8, 1, 12.8, Math.PI / 2);
+  addBookshelf(13.8, 1, -11.4, -Math.PI / 2);
+
+  // Floor 2: Dusty Library/Guest Wing â€” bookshelf bays & draped balcony curtains
+  addBookshelf(-5.4, 2, -15.1, 0);
+  addBookshelf(5.4, 2, -15.1, 0);
+  addBookshelf(-6.8, 2, 12.2, Math.PI / 2);
+  addBookshelf(6.8, 2, 12.2, -Math.PI / 2);
+  const curtainGeo = new THREE.PlaneGeometry(1.15, 2.9);
+  for (const cx of [-4.1, 4.1]) {
+    for (const cz of [-1.75, 5.75]) {
+      const drape = new THREE.Mesh(curtainGeo, curtainMat);
+      drape.position.set(cx, 9.65, cz);
+      scene.add(drape);
+    }
+  }
+
+  // Floor 3: Cold Greenish-Slate Asylum Ward â€” tiled corridor pillars & locker alcoves
+  for (const px of [-6.75, 6.75]) {
+    for (const pz of [-5.8, 1.8, 11.4]) {
+      pillarBatch.add(px, 13.85, pz, 0.56, 3.7, 0.56);
+      ironBatch.add(px, 12.22, pz, 0.62, 0.42, 0.62);
+    }
+  }
+
+  // Floor 4: Raftered Attic/Loft â€” angled rafters & exposed cross-bracing overhead
+  for (let rx = -16.5; rx <= 16.5; rx += 5.5) {
+    woodTrimBatch.add(rx, 19.35, 0, 0.24, 0.28, BUILDING_HALF_D * 2 - 1.2);
+    woodTrimBatch.add(rx, 18.65, -9.2, 0.18, 0.22, 12.5, 0.22, 0, 0);
+    woodTrimBatch.add(rx, 18.65, 9.2, 0.18, 0.22, 12.5, -0.22, 0, 0);
+    // Cross-bracing tie beam
+    woodTrimBatch.add(rx, 18.18, -11.5, 0.16, 0.16, 4.8, 0, 0, 0.35);
+    woodTrimBatch.add(rx, 18.18, 11.5, 0.16, 0.16, 4.8, 0, 0, -0.35);
+  }
+  for (let rz = -12; rz <= 12; rz += 6) {
+    woodTrimBatch.add(0, 19.1, rz, BUILDING_HALF_W * 2 - 1.4, 0.22, 0.24);
+  }
+
   addBookshelf(-4.2, 0, -15.1, 0);
   addBookshelf(4.2, 0, -15.1, 0);
   addBrokenTable(-10.8, 0, 11.4, 0.18, 0.08);
@@ -1371,8 +1696,6 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
   addBookshelf(18.9, 1, 9.6, -Math.PI / 2);
   addBrokenTable(-12.2, 1, -12.4, 0.12, 0.06);
   addCrate(12.2, 1, 13.4, 0.82, 0.22);
-  addBookshelf(-5.4, 2, -15.1, 0);
-  addBookshelf(5.4, 2, -15.1, 0);
   addCrate(-17.8, 2, 11.8, 0.92, 0.15);
   addBrokenTable(-11.2, 2, -5.6, 0.1, 0.09);
   addBookshelf(-4.4, 3, -15.1, 0);
@@ -1399,6 +1722,8 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
   woodTreadBatch.build(scene);
   metalTreadBatch.build(scene);
   crateBatch.build(scene);
+  bookSpineBatch.build(scene);
+  pillarBatch.build(scene);
 
   // Specimen tanks in Floor 4 High Ritual Sanctum
   const fluidMat = new THREE.MeshBasicMaterial({
@@ -1588,6 +1913,12 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     );
     // Very subtle cobweb breeze sway
     cobwebSwayGroup.position.x = Math.sin(timeSec * 0.9) * 0.025;
+    // Gentle warm flicker on Floor 0 foyer sconces (no extra PointLight allocations)
+    for (let i = 1; i < sconceMats.length; i++) {
+      const f = 0.72 + Math.sin(timeSec * (8.5 + i * 2.1) + i * 1.7) * 0.18;
+      tmpColor.setHex(0xf6b96c).multiplyScalar(f);
+      sconceMats[i].color.copy(tmpColor);
+    }
 
     for (let i = 0; i < flickerLights.length; i++) {
       const fl = flickerLights[i];

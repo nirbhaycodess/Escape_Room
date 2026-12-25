@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import './game.css';
-import { buildArena } from './arena';
+import { buildArena, createBloodPoolPBR } from './arena';
 import { applyCorpsePose, applyReplicaVisual, createMedicAngelRig, createNunGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, yawToModelRotationY, type CharacterRig } from './characters';
 import { MatchClient } from './net';
 import type { DecoyReplica, DeathRemains, GhostId, HighPriorityEvent, RoomSnapshot, SurvivorClass, WorldEvent } from '../../shared/protocol';
@@ -63,6 +63,7 @@ let touchControlsEnabled = isCoarsePointer();
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = false;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
 document.body.appendChild(renderer.domElement);
@@ -77,8 +78,19 @@ function applyGraphicsTier(tier: GraphicsTier): void {
   renderer.setSize(window.innerWidth, window.innerHeight);
   camera.far = tier === 'low' ? 52 : tier === 'med' ? 68 : 85;
   camera.updateProjectionMatrix();
-  const shadowSize = tier === 'high' ? 1024 : 512;
+  const shadowsOn = tier !== 'low';
+  renderer.shadowMap.enabled = shadowsOn;
+  const shadowSize = isCoarsePointer() ? 1024 : tier === 'high' ? 2048 : 1024;
+  flashlight.castShadow = shadowsOn;
   flashlight.shadow.mapSize.set(shadowSize, shadowSize);
+  flashlight.shadow.camera.near = 0.25;
+  flashlight.shadow.camera.far = 28;
+  flashlight.shadow.bias = -0.0006;
+  flashlight.shadow.normalBias = 0.03;
+  if (flashlight.shadow.map) {
+    flashlight.shadow.map.dispose();
+    flashlight.shadow.map = null;
+  }
 }
 camera.rotation.order = 'YXZ';
 scene.add(camera);
@@ -702,12 +714,27 @@ function syncReplicaRigs(replicas: DecoyReplica[], phase: RoomSnapshot['phase'],
 }
 
 // ---- Persistent Horror Corpses, Expanding Blood Pools & Blood-Spatter Bursts ----
+function setRigCastShadow(group: THREE.Object3D, cast: boolean): void {
+  group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh) {
+      mesh.castShadow = cast;
+      mesh.receiveShadow = true;
+    }
+  });
+}
+
+const bloodPoolPBR = createBloodPoolPBR();
 const bloodPoolMat = new THREE.MeshStandardMaterial({
-  color: 0x5a040c,
-  roughness: 0.18,
-  metalness: 0.05,
+  map: bloodPoolPBR.map,
+  roughnessMap: bloodPoolPBR.roughnessMap,
+  bumpMap: bloodPoolPBR.bumpMap,
+  bumpScale: 0.045,
+  color: 0xffffff,
+  roughness: 0.24,
+  metalness: 0.08,
   transparent: true,
-  opacity: 0.92,
+  opacity: 0.96,
   polygonOffset: true,
   polygonOffsetFactor: -1,
   polygonOffsetUnits: -1,
@@ -818,11 +845,14 @@ function syncRemains(remains: DeathRemains[], serverTime: number): void {
       pool.rotation.x = -Math.PI / 2;
       pool.position.y = 0.015;
       pool.scale.setScalar(0.25);
+      pool.receiveShadow = true;
+      pool.castShadow = false;
       group.add(pool);
 
       // Fallen/collapsed victim rig laid flat on floorY + 0.14 with glows/halos/particles hidden
       const rig = createRigForSurvivorClass(rem.survivorClass);
       applyCorpsePose(rig.group, rem.yaw);
+      setRigCastShadow(rig.group, true);
       group.add(rig.group);
 
       scene.add(group);
@@ -878,7 +908,42 @@ let touchDescendHeld = false;
 let joyX = 0;
 let joyY = 0;
 let joySprint = false;
-const touchLookSens = 0.0078;
+
+// Persisted smartphone/tablet control preferences ("Sensi", left-handed swap, joystick mode)
+type JoyMode = 'fixed' | 'floating';
+type MobilePrefs = { sensX: number; sensY: number; leftHanded: boolean; joyMode: JoyMode };
+const MOBILE_PREFS_KEY = 'escape_room_mobile_prefs_v1';
+const clampSens = (v: number): number => Math.max(0.4, Math.min(2.2, Number.isFinite(v) ? v : 1.0));
+function loadMobilePrefs(): MobilePrefs {
+  const fallback: MobilePrefs = { sensX: 1.0, sensY: 0.85, leftHanded: false, joyMode: 'fixed' };
+  try {
+    const raw = window.localStorage.getItem(MOBILE_PREFS_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<MobilePrefs>;
+    return {
+      sensX: clampSens(parsed.sensX ?? fallback.sensX),
+      sensY: clampSens(parsed.sensY ?? fallback.sensY),
+      leftHanded: Boolean(parsed.leftHanded),
+      joyMode: parsed.joyMode === 'floating' ? 'floating' : 'fixed',
+    };
+  } catch {
+    return fallback;
+  }
+}
+let mobilePrefs: MobilePrefs = loadMobilePrefs();
+function saveMobilePrefs(): void {
+  try {
+    window.localStorage.setItem(MOBILE_PREFS_KEY, JSON.stringify(mobilePrefs));
+  } catch { /* storage blocked in private WebView */ }
+}
+// Right-thumb exponential look smoothing accumulators (micro-aim stability for Knife & Hypnotize)
+let lookTargetYawDelta = 0;
+let lookTargetPitchDelta = 0;
+let lookSmoothedYawVel = 0;
+let lookSmoothedPitchVel = 0;
+const TOUCH_BASE_LOOK_SENS_PHONE = 0.0056;
+const TOUCH_BASE_LOOK_SENS_TABLET = 0.0044;
+const TOUCH_LOOK_DEADZONE_PX = 0.6;
 
 applyGraphicsTier(gfxTier);
 
@@ -1037,6 +1102,11 @@ const hideOverlay = document.createElement('div');
 hideOverlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:4;display:none;';
 document.body.appendChild(hideOverlay);
 
+const baseVignette = document.createElement('div');
+baseVignette.style.cssText =
+  'position:fixed;inset:0;pointer-events:none;z-index:2;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 52%,rgba(4,9,9,0.38) 84%,rgba(2,5,5,0.68) 100%);';
+document.body.appendChild(baseVignette);
+
 const statusVignette = document.createElement('div');
 statusVignette.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:3;opacity:0;transition:opacity 180ms ease;';
 document.body.appendChild(statusVignette);
@@ -1189,7 +1259,37 @@ bgmBtn.addEventListener('click', (e) => {
   const muted = horrorAudio.toggleBgMusic();
   bgmBtn.textContent = muted ? 'BGM: OFF' : 'BGM: ON';
 });
-settingsDrawer.append(fsBtn, gfxBtn, touchBtn, bgmBtn);
+
+const pillsWrap = document.createElement('div');
+pillsWrap.className = 'er-sensi-pills';
+pillsWrap.append(fsBtn, gfxBtn, touchBtn, bgmBtn);
+
+const sensiPanel = document.createElement('div');
+sensiPanel.className = 'er-sensi-panel';
+sensiPanel.innerHTML = `
+  <div class="er-sensi-row">
+    <label for="sensXSlider">SENS X</label>
+    <input id="sensXSlider" type="range" min="0.4" max="2.2" step="0.05" value="${mobilePrefs.sensX.toFixed(2)}" />
+    <span id="sensXVal">${mobilePrefs.sensX.toFixed(2)}x</span>
+  </div>
+  <div class="er-sensi-row">
+    <label for="sensYSlider">SENS Y</label>
+    <input id="sensYSlider" type="range" min="0.4" max="2.2" step="0.05" value="${mobilePrefs.sensY.toFixed(2)}" />
+    <span id="sensYVal">${mobilePrefs.sensY.toFixed(2)}x</span>
+  </div>
+  <div class="er-sensi-toggles">
+    <button type="button" id="joyModeBtn" class="er-pill-btn"></button>
+    <button type="button" id="handModeBtn" class="er-pill-btn"></button>
+  </div>
+`;
+const sensXSlider = sensiPanel.querySelector('#sensXSlider') as HTMLInputElement;
+const sensXVal = sensiPanel.querySelector('#sensXVal') as HTMLElement;
+const sensYSlider = sensiPanel.querySelector('#sensYSlider') as HTMLInputElement;
+const sensYVal = sensiPanel.querySelector('#sensYVal') as HTMLElement;
+const joyModeBtn = sensiPanel.querySelector('#joyModeBtn') as HTMLButtonElement;
+const handModeBtn = sensiPanel.querySelector('#handModeBtn') as HTMLButtonElement;
+
+settingsDrawer.append(pillsWrap, sensiPanel);
 quickBar.append(gearBtn, floorBadge, settingsDrawer);
 document.body.appendChild(quickBar);
 
@@ -1223,6 +1323,8 @@ let lastAbilityFeedbackAt = -1;
 // ---- Ergonomic Mobile & Tablet Virtual Touch Layer ----
 const touchLayer = document.createElement('div');
 touchLayer.className = 'er-touch-layer';
+const joyZone = document.createElement('div');
+joyZone.className = 'er-joy-zone';
 const lookZone = document.createElement('div');
 lookZone.className = 'er-look-zone';
 const joyBase = document.createElement('div');
@@ -1232,26 +1334,104 @@ joyKnob.className = 'er-joy-knob';
 joyBase.appendChild(joyKnob);
 const touchActions = document.createElement('div');
 touchActions.className = 'er-touch-actions';
-touchLayer.append(lookZone, joyBase, touchActions);
+touchLayer.append(joyZone, lookZone, joyBase, touchActions);
 document.body.appendChild(touchLayer);
 
-// Left Thumb Analog Virtual Joystick (multi-touch pointerId tracking)
+const applyMobilePrefsToHud = () => {
+  touchLayer.classList.toggle('er-left-handed', mobilePrefs.leftHanded);
+  joyBase.classList.toggle('floating', mobilePrefs.joyMode === 'floating');
+  if (mobilePrefs.joyMode === 'fixed') {
+    joyBase.style.left = '';
+    joyBase.style.right = '';
+    joyBase.style.top = '';
+    joyBase.style.bottom = '';
+    joyBase.classList.remove('active');
+  }
+  joyModeBtn.textContent = `JOY: ${mobilePrefs.joyMode === 'floating' ? 'FLOAT' : 'FIXED'}`;
+  handModeBtn.textContent = `HAND: ${mobilePrefs.leftHanded ? 'LEFT' : 'RIGHT'}`;
+};
+applyMobilePrefsToHud();
+
+sensXSlider.addEventListener('input', () => {
+  mobilePrefs.sensX = clampSens(parseFloat(sensXSlider.value));
+  sensXVal.textContent = `${mobilePrefs.sensX.toFixed(2)}x`;
+  saveMobilePrefs();
+});
+sensYSlider.addEventListener('input', () => {
+  mobilePrefs.sensY = clampSens(parseFloat(sensYSlider.value));
+  sensYVal.textContent = `${mobilePrefs.sensY.toFixed(2)}x`;
+  saveMobilePrefs();
+});
+joyModeBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  mobilePrefs.joyMode = mobilePrefs.joyMode === 'floating' ? 'fixed' : 'floating';
+  saveMobilePrefs();
+  applyMobilePrefsToHud();
+});
+handModeBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  mobilePrefs.leftHanded = !mobilePrefs.leftHanded;
+  saveMobilePrefs();
+  applyMobilePrefsToHud();
+});
+
+// Prevent pull-to-refresh / accidental pinch-zoom / swipe scroll during mobile gameplay
+document.addEventListener('touchmove', (e) => {
+  if (!document.body.classList.contains('er-mobile-play')) return;
+  const target = e.target as HTMLElement | null;
+  if (target && target.closest('.er-mobile-drawer')) return;
+  e.preventDefault();
+}, { passive: false });
+
+// Helper: find active Touch by Touch.identifier
+const findTouchById = (list: TouchList, id: number): Touch | null => {
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].identifier === id) return list[i];
+  }
+  return null;
+};
+
+// Left Thumb Analog Virtual Joystick (Touch.identifier tracked + pointer fallback, Fixed or Floating)
+let joyTouchId: number | null = null;
 let joyPointerId: number | null = null;
-const updateJoystick = (clientX: number, clientY: number) => {
+let joyCenterX = 0;
+let joyCenterY = 0;
+let joyMaxR = 48;
+
+const startJoystick = (clientX: number, clientY: number) => {
   const rect = joyBase.getBoundingClientRect();
-  const cx = rect.left + rect.width / 2;
-  const cy = rect.top + rect.height / 2;
-  const maxR = rect.width * 0.42;
-  const dx = clientX - cx;
-  const dy = clientY - cy;
+  joyMaxR = Math.max(36, (rect.width || 118) * 0.42);
+  if (mobilePrefs.joyMode === 'floating') {
+    const half = (rect.width || 118) * 0.5;
+    const minX = half + 10;
+    const maxX = window.innerWidth - half - 10;
+    const minY = half + 48;
+    const maxY = window.innerHeight - half - 10;
+    joyCenterX = Math.max(minX, Math.min(maxX, clientX));
+    joyCenterY = Math.max(minY, Math.min(maxY, clientY));
+    joyBase.style.left = `${(joyCenterX - half).toFixed(1)}px`;
+    joyBase.style.right = 'auto';
+    joyBase.style.top = `${(joyCenterY - half).toFixed(1)}px`;
+    joyBase.style.bottom = 'auto';
+    joyBase.classList.add('active');
+  } else {
+    joyCenterX = rect.left + rect.width / 2;
+    joyCenterY = rect.top + rect.height / 2;
+  }
+  updateJoystick(clientX, clientY);
+};
+
+const updateJoystick = (clientX: number, clientY: number) => {
+  const dx = clientX - joyCenterX;
+  const dy = clientY - joyCenterY;
   const dist = Math.hypot(dx, dy);
-  const clamped = Math.min(maxR, dist);
+  const clamped = Math.min(joyMaxR, dist);
   const k = dist > 1e-4 ? clamped / dist : 0;
   const ox = dx * k;
   const oy = dy * k;
   joyKnob.style.transform = `translate(${ox.toFixed(1)}px, ${oy.toFixed(1)}px)`;
-  const normX = ox / maxR;
-  const normY = oy / maxR;
+  const normX = ox / joyMaxR;
+  const normY = oy / joyMaxR;
   const mag = Math.hypot(normX, normY);
   if (mag < 0.08) {
     joyX = 0; joyY = 0; joySprint = false;
@@ -1262,35 +1442,120 @@ const updateJoystick = (clientX: number, clientY: number) => {
   }
   joyBase.classList.toggle('sprinting', joySprint);
 };
-joyBase.addEventListener('pointerdown', (e) => {
+
+const resetJoystick = () => {
+  joyTouchId = null;
+  joyPointerId = null;
+  joyX = 0; joyY = 0; joySprint = false;
+  joyBase.classList.remove('sprinting', 'active');
+  joyKnob.style.transform = 'translate(0px, 0px)';
+};
+
+const onJoyTouchStart = (e: TouchEvent) => {
+  if (joyTouchId !== null) return;
+  const t = e.changedTouches[0];
+  if (!t) return;
+  e.preventDefault();
+  horrorAudio.unlock();
+  joyTouchId = t.identifier;
+  startJoystick(t.clientX, t.clientY);
+};
+const onJoyTouchMove = (e: TouchEvent) => {
+  if (joyTouchId === null) return;
+  const t = findTouchById(e.changedTouches, joyTouchId);
+  if (!t) return;
+  e.preventDefault();
+  updateJoystick(t.clientX, t.clientY);
+};
+const onJoyTouchEnd = (e: TouchEvent) => {
+  if (joyTouchId === null) return;
+  const t = findTouchById(e.changedTouches, joyTouchId);
+  if (!t) return;
+  resetJoystick();
+};
+joyBase.addEventListener('touchstart', onJoyTouchStart, { passive: false });
+joyBase.addEventListener('touchmove', onJoyTouchMove, { passive: false });
+joyBase.addEventListener('touchend', onJoyTouchEnd, { passive: false });
+joyBase.addEventListener('touchcancel', onJoyTouchEnd, { passive: false });
+joyZone.addEventListener('touchstart', onJoyTouchStart, { passive: false });
+joyZone.addEventListener('touchmove', onJoyTouchMove, { passive: false });
+joyZone.addEventListener('touchend', onJoyTouchEnd, { passive: false });
+joyZone.addEventListener('touchcancel', onJoyTouchEnd, { passive: false });
+
+// Non-touch pointer fallback (desktop devtools / mouse testing)
+const onJoyPointerDown = (e: PointerEvent) => {
+  if (e.pointerType === 'touch' || joyTouchId !== null || joyPointerId !== null) return;
   e.preventDefault();
   horrorAudio.unlock();
   joyPointerId = e.pointerId;
-  joyBase.setPointerCapture(e.pointerId);
-  updateJoystick(e.clientX, e.clientY);
-});
-joyBase.addEventListener('pointermove', (e) => {
+  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  startJoystick(e.clientX, e.clientY);
+};
+const onJoyPointerMove = (e: PointerEvent) => {
   if (e.pointerId !== joyPointerId) return;
   e.preventDefault();
   updateJoystick(e.clientX, e.clientY);
-});
-const endJoystick = (e: PointerEvent) => {
-  if (e.pointerId !== joyPointerId) return;
-  joyPointerId = null;
-  joyX = 0; joyY = 0; joySprint = false;
-  joyBase.classList.remove('sprinting');
-  joyKnob.style.transform = 'translate(0px, 0px)';
 };
-joyBase.addEventListener('pointerup', endJoystick);
-joyBase.addEventListener('pointercancel', endJoystick);
+const onJoyPointerEnd = (e: PointerEvent) => {
+  if (e.pointerId !== joyPointerId) return;
+  resetJoystick();
+};
+for (const el of [joyBase, joyZone]) {
+  el.addEventListener('pointerdown', onJoyPointerDown);
+  el.addEventListener('pointermove', onJoyPointerMove);
+  el.addEventListener('pointerup', onJoyPointerEnd);
+  el.addEventListener('pointercancel', onJoyPointerEnd);
+}
 
-// Right Thumb Camera Look Zone (safe drag-look scaled by screen size)
+// Right Thumb Camera Look Zone (Touch.identifier tracked + jitter deadzone + exponential smoothing)
+let lookTouchId: number | null = null;
 let lookPointerId: number | null = null;
 let lastLookX = 0;
 let lastLookY = 0;
-lookZone.addEventListener('pointerdown', (e) => {
+
+const queueLookDelta = (dx: number, dy: number) => {
+  const adx = Math.abs(dx) < TOUCH_LOOK_DEADZONE_PX ? 0 : dx;
+  const ady = Math.abs(dy) < TOUCH_LOOK_DEADZONE_PX ? 0 : dy;
+  if (adx === 0 && ady === 0) return;
+  const baseSens = window.innerWidth >= 768 && window.innerHeight >= 520
+    ? TOUCH_BASE_LOOK_SENS_TABLET
+    : TOUCH_BASE_LOOK_SENS_PHONE;
+  lookTargetYawDelta -= adx * baseSens * mobilePrefs.sensX;
+  lookTargetPitchDelta -= ady * baseSens * mobilePrefs.sensY;
+};
+
+lookZone.addEventListener('touchstart', (e) => {
   horrorAudio.unlock();
-  if (lookPointerId !== null) return;
+  if (lookTouchId !== null) return;
+  const t = e.changedTouches[0];
+  if (!t) return;
+  e.preventDefault();
+  lookTouchId = t.identifier;
+  lastLookX = t.clientX;
+  lastLookY = t.clientY;
+}, { passive: false });
+lookZone.addEventListener('touchmove', (e) => {
+  if (lookTouchId === null) return;
+  const t = findTouchById(e.changedTouches, lookTouchId);
+  if (!t) return;
+  e.preventDefault();
+  const dx = t.clientX - lastLookX;
+  const dy = t.clientY - lastLookY;
+  lastLookX = t.clientX;
+  lastLookY = t.clientY;
+  queueLookDelta(dx, dy);
+}, { passive: false });
+const onLookTouchEnd = (e: TouchEvent) => {
+  if (lookTouchId === null) return;
+  if (!findTouchById(e.changedTouches, lookTouchId)) return;
+  lookTouchId = null;
+};
+lookZone.addEventListener('touchend', onLookTouchEnd, { passive: false });
+lookZone.addEventListener('touchcancel', onLookTouchEnd, { passive: false });
+
+lookZone.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'touch' || lookTouchId !== null || lookPointerId !== null) return;
+  horrorAudio.unlock();
   lookPointerId = e.pointerId;
   lastLookX = e.clientX;
   lastLookY = e.clientY;
@@ -1302,24 +1567,18 @@ lookZone.addEventListener('pointermove', (e) => {
   const dy = e.clientY - lastLookY;
   lastLookX = e.clientX;
   lastLookY = e.clientY;
-  const sens = window.innerWidth >= 768 ? 0.0044 : touchLookSens;
-  if (getCurrentHiddenSpot()) {
-    hiddenYawOffset = Math.max(-0.42, Math.min(0.42, hiddenYawOffset - dx * sens));
-    pitch = Math.max(-0.28, Math.min(0.28, pitch - dy * sens));
-  } else {
-    yaw -= dx * sens;
-    pitch = Math.max(-1.25, Math.min(1.25, pitch - dy * sens));
-  }
+  queueLookDelta(dx, dy);
 });
-const endLook = (e: PointerEvent) => {
+const endLookPointer = (e: PointerEvent) => {
   if (e.pointerId !== lookPointerId) return;
   lookPointerId = null;
 };
-lookZone.addEventListener('pointerup', endLook);
-lookZone.addEventListener('pointercancel', endLook);
+lookZone.addEventListener('pointerup', endLookPointer);
+lookZone.addEventListener('pointercancel', endLookPointer);
 
-// Dynamic Role-Specific Touch Action Buttons (delegated pointer handlers for zero rebuild lag)
+// Dynamic Role-Specific Touch Action Buttons (Touch.identifier + pointer fallback, zero double-fire)
 let lastTouchButtonsKey = '';
+const activeActionTouches = new Map<number, string>();
 const triggerTouchAction = (action: string, isDown: boolean) => {
   horrorAudio.unlock();
   if (action === 'rise') { touchRiseHeld = isDown; return; }
@@ -1338,7 +1597,32 @@ const triggerTouchAction = (action: string, isDown: boolean) => {
   } else if (action === 'tp') queuedAbility = 0;
   else if (action === 'hypno') queuedAbility = 1;
 };
+touchActions.addEventListener('touchstart', (e) => {
+  for (let i = 0; i < e.changedTouches.length; i++) {
+    const t = e.changedTouches[i];
+    const target = document.elementFromPoint(t.clientX, t.clientY) as HTMLElement | null;
+    const btn = (target?.closest('button[data-action]') ?? (e.target as HTMLElement).closest('button[data-action]')) as HTMLButtonElement | null;
+    if (!btn) continue;
+    e.preventDefault();
+    e.stopPropagation();
+    const act = btn.dataset.action!;
+    activeActionTouches.set(t.identifier, act);
+    triggerTouchAction(act, true);
+  }
+}, { passive: false });
+const onActionTouchEnd = (e: TouchEvent) => {
+  for (let i = 0; i < e.changedTouches.length; i++) {
+    const t = e.changedTouches[i];
+    const act = activeActionTouches.get(t.identifier);
+    if (!act) continue;
+    activeActionTouches.delete(t.identifier);
+    triggerTouchAction(act, false);
+  }
+};
+touchActions.addEventListener('touchend', onActionTouchEnd, { passive: false });
+touchActions.addEventListener('touchcancel', onActionTouchEnd, { passive: false });
 touchActions.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'touch') return;
   const btn = (e.target as HTMLElement).closest('button[data-action]') as HTMLButtonElement | null;
   if (!btn) return;
   e.preventDefault();
@@ -1346,14 +1630,34 @@ touchActions.addEventListener('pointerdown', (e) => {
   triggerTouchAction(btn.dataset.action!, true);
 });
 touchActions.addEventListener('pointerup', (e) => {
+  if (e.pointerType === 'touch') return;
   const btn = (e.target as HTMLElement).closest('button[data-action]') as HTMLButtonElement | null;
   if (!btn) return;
   triggerTouchAction(btn.dataset.action!, false);
 });
 touchActions.addEventListener('pointercancel', (e) => {
+  if (e.pointerType === 'touch') return;
   const btn = (e.target as HTMLElement).closest('button[data-action]') as HTMLButtonElement | null;
   if (!btn) return;
   triggerTouchAction(btn.dataset.action!, false);
+});
+
+// Clear stuck multi-touch/look states on app switch, notification shade, or tab blur
+const clearAllActiveTouches = () => {
+  resetJoystick();
+  lookTouchId = null;
+  lookPointerId = null;
+  lookTargetYawDelta = 0;
+  lookTargetPitchDelta = 0;
+  lookSmoothedYawVel = 0;
+  lookSmoothedPitchVel = 0;
+  activeActionTouches.clear();
+  touchRiseHeld = false;
+  touchDescendHeld = false;
+};
+window.addEventListener('blur', clearAllActiveTouches);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearAllActiveTouches();
 });
 
 const createJoin = lobby.querySelector('#createJoin') as HTMLFormElement;
@@ -1828,6 +2132,31 @@ function animate(now: number): void {
     pushSoloNotice(`Preview Survivor: ${next.toUpperCase()} (Tab: Ghost view, [1] TP to see up close)`, 3.2);
   }
 
+  // Apply light exponential smoothing to right-thumb touch camera deltas for steady micro-aim
+  if (
+    Math.abs(lookTargetYawDelta) > 1e-5 ||
+    Math.abs(lookTargetPitchDelta) > 1e-5 ||
+    Math.abs(lookSmoothedYawVel) > 1e-5 ||
+    Math.abs(lookSmoothedPitchVel) > 1e-5
+  ) {
+    const blend = 1 - Math.exp(-26 * dt);
+    const stepYaw = lookTargetYawDelta * blend;
+    const stepPitch = lookTargetPitchDelta * blend;
+    lookTargetYawDelta -= stepYaw;
+    lookTargetPitchDelta -= stepPitch;
+    lookSmoothedYawVel = stepYaw;
+    lookSmoothedPitchVel = stepPitch;
+    if (getCurrentHiddenSpot()) {
+      hiddenYawOffset = Math.max(-0.42, Math.min(0.42, hiddenYawOffset + stepYaw));
+      pitch = Math.max(-0.28, Math.min(0.28, pitch + stepPitch));
+    } else {
+      yaw += stepYaw;
+      pitch = Math.max(-1.25, Math.min(1.25, pitch + stepPitch));
+    }
+    if (Math.abs(lookTargetYawDelta) < 1e-4) lookTargetYawDelta = 0;
+    if (Math.abs(lookTargetPitchDelta) < 1e-4) lookTargetPitchDelta = 0;
+  }
+
   if (document.pointerLockElement !== renderer.domElement) {
     const turn = ((keys.has('ArrowLeft') || keys.has('KeyJ') ? 1 : 0) - (keys.has('ArrowRight') || keys.has('KeyL') ? 1 : 0)) * 2.2 * dt;
     if (getCurrentHiddenSpot()) hiddenYawOffset = Math.max(-0.42, Math.min(0.42, hiddenYawOffset + turn));
@@ -1967,6 +2296,7 @@ function animate(now: number): void {
           scene.remove(entry.nameplate);
         }
         const rig = p.role === 'ghost' ? createNunGhostRig() : createRigForSurvivorClass(sCls);
+        setRigCastShadow(rig.group, true);
         scene.add(rig.group);
         const nameplate = createNameplate(p.name, p.role);
         entry = { rig, role: p.role, key: rigKey, nameplate };
@@ -2627,22 +2957,32 @@ function animate(now: number): void {
     camera.rotation.set(effectivePitch, viewerYaw, 0, 'YXZ');
 
     if (role === 'survivor') {
-      // Dark oppressive horror lighting for Survivors (rely on camera-parented flashlight!)
-      ambient.color.setHex(0x1f302e);
-      ambient.intensity = 0.25;
-      hemi.color.setHex(0x52736e);
-      hemi.groundColor.setHex(0x101310);
-      hemi.intensity = 0.44;
-      ghostFog.color.setHex(0x0b1514);
-      ghostFog.density = 0.046;
-      renderer.toneMappingExposure = 1.06;
+      // Floor-specific atmospheric fog & lighting — gently lifted on mobile OLED/LCD screens
+      const mobileLight = isCoarsePointer();
+      const fl = getFloorFromY(viewerY);
+      const flAmbient = [0x1f302e, 0x362a1d, 0x2c2822, 0x1d3330, 0x242926][fl];
+      const flHemi = [0x52736e, 0x7c6449, 0x6a6152, 0x4b746f, 0x5c6662][fl];
+      const flFog = [0x0a1312, 0x12110c, 0x11100d, 0x091615, 0x101312][fl];
+      const flFogDens = [0.046, 0.041, 0.043, 0.047, 0.05][fl];
 
-      flashlight.intensity = flashlightEnabled ? 165 + Math.sin(now * 0.031) * 12 : 0;
-      playerGlow.color.setHex(0x9ec4be);
+      ambient.color.setHex(flAmbient);
+      ambient.intensity = mobileLight ? 0.42 : 0.29;
+      hemi.color.setHex(flHemi);
+      hemi.groundColor.setHex(mobileLight ? 0x181d18 : 0x101310);
+      hemi.intensity = mobileLight ? 0.62 : 0.48;
+      ghostFog.color.setHex(flFog);
+      ghostFog.density = mobileLight ? flFogDens * 0.85 : flFogDens;
+      renderer.toneMappingExposure = mobileLight ? 1.16 : 1.06;
+
+      flashlight.distance = mobileLight ? 36 : 30;
+      flashlight.decay = mobileLight ? 1.18 : 1.3;
+      flashlight.intensity = flashlightEnabled ? (mobileLight ? 195 : 165) + Math.sin(now * 0.031) * 12 : 0;
+      flashlight.castShadow = flashlightEnabled && gfxTier !== 'low';
+      playerGlow.color.setHex(mobileLight ? 0xb4dad4 : 0x9ec4be);
       playerGlow.position.set(viewerX, viewerY + 1.45, viewerZ);
-      playerGlow.intensity = flashlightEnabled ? 3.2 : 0.7;
-      playerGlow.distance = 5.2;
-      playerGlow.decay = 1.9;
+      playerGlow.intensity = flashlightEnabled ? (mobileLight ? 4.4 : 3.2) : (mobileLight ? 1.25 : 0.7);
+      playerGlow.distance = mobileLight ? 6.8 : 5.2;
+      playerGlow.decay = mobileLight ? 1.7 : 1.9;
     } else {
       // Crisp eerie hunter night-vision for Ghost so every room, door & stair is clearly visible!
       ambient.color.setHex(0x7c8a96);
@@ -2655,6 +2995,7 @@ function animate(now: number): void {
       renderer.toneMappingExposure = 1.3;
 
       flashlight.intensity = 0;
+      flashlight.castShadow = false;
       playerGlow.color.setHex(isFrozen ? 0x7dd3fc : isWallPhasing ? 0xd8b4fe : ghostAntiGravNow ? 0xc084fc : 0xe8d8e0);
       playerGlow.position.set(viewerX, viewerY + 1.8, viewerZ);
       playerGlow.intensity = 22;
