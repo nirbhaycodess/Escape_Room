@@ -1195,6 +1195,12 @@ gearBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   settingsDrawer.classList.toggle('open');
 });
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Escape') settingsDrawer.classList.remove('open');
+});
+renderer.domElement.addEventListener('click', () => {
+  settingsDrawer.classList.remove('open');
+});
 
 const getFullscreenEl = (): Element | null =>
   document.fullscreenElement ?? (document as Document & { webkitFullscreenElement?: Element }).webkitFullscreenElement ?? null;

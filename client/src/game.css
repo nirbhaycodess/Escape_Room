@@ -137,22 +137,25 @@ button {
 
 .er-quick-bar {
   position: fixed;
-  top: calc(max(8px, env(safe-area-inset-top)) + 44px);
+  top: calc(max(8px, env(safe-area-inset-top)) + 48px);
   left: max(8px, env(safe-area-inset-left));
   z-index: 12;
   display: flex;
+  align-items: center;
   gap: 6px;
 }
 
 .er-pill-btn {
   padding: 5px 9px;
-  min-height: 30px;
+  min-height: 28px;
   border-radius: 999px;
-  background: rgba(6, 14, 14, 0.82);
+  background: rgba(6, 14, 14, 0.86);
   border: 1px solid rgba(94, 234, 212, 0.35);
   color: #ccfbf1;
   font: 700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex: 0 0 auto;
   cursor: pointer;
 }
 
@@ -542,13 +545,38 @@ button {
   }
 }
 
-/* ---- Immersive Fullscreen Mobile Gameplay (hide extra HUD/tab info) ---- */
+/* ---- Collapsible Settings Drawer (hidden until user clicks ⚙ on ALL devices) ---- */
 .er-mobile-drawer {
-  display: flex;
-  gap: 6px;
+  display: none;
 }
 
-.er-gear-btn,
+.er-mobile-drawer.open {
+  display: grid;
+  gap: 8px;
+  position: fixed;
+  top: calc(max(8px, env(safe-area-inset-top)) + 84px);
+  left: max(8px, env(safe-area-inset-left));
+  width: min(304px, calc(100vw - max(16px, env(safe-area-inset-left) + env(safe-area-inset-right))));
+  max-height: calc(100dvh - 104px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(5, 11, 11, 0.94);
+  border: 1px solid rgba(94, 234, 212, 0.4);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
+  touch-action: pan-y;
+}
+
+.er-gear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  min-height: 32px;
+  padding: 0 9px;
+}
+
 .er-floor-badge {
   display: none;
 }
@@ -562,15 +590,6 @@ body.er-mobile-play .er-quick-bar {
   left: max(8px, env(safe-area-inset-left));
   align-items: center;
   flex-wrap: wrap;
-}
-
-body.er-mobile-play .er-gear-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 34px;
-  min-height: 32px;
-  padding: 0 9px;
 }
 
 body.er-mobile-play .er-floor-badge {
@@ -587,26 +606,9 @@ body.er-mobile-play .er-floor-badge {
   pointer-events: none;
 }
 
-body.er-mobile-play .er-mobile-drawer {
-  display: none;
-}
-
 body.er-mobile-play .er-mobile-drawer.open {
-  display: grid;
-  gap: 8px;
-  position: fixed;
   top: calc(max(8px, env(safe-area-inset-top)) + 38px);
-  left: max(8px, env(safe-area-inset-left));
-  width: min(296px, calc(100vw - max(16px, env(safe-area-inset-left) + env(safe-area-inset-right))));
   max-height: calc(100dvh - 58px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: rgba(5, 11, 11, 0.94);
-  border: 1px solid rgba(94, 234, 212, 0.4);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
-  touch-action: pan-y;
 }
 
 .er-sensi-pills {
