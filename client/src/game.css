@@ -159,6 +159,42 @@ button {
   cursor: pointer;
 }
 
+.er-torch-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 11px;
+  border-color: rgba(100, 116, 139, 0.55);
+  color: #94a3b8;
+  background: rgba(10, 14, 18, 0.84);
+}
+
+.er-torch-btn.on {
+  border-color: rgba(251, 191, 36, 0.85);
+  color: #fef3c7;
+  background: rgba(120, 53, 15, 0.72);
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.28);
+}
+
+.er-ability-torch {
+  pointer-events: auto;
+  padding: 6px 11px;
+  border-radius: 6px;
+  background: rgba(10, 14, 18, 0.88);
+  border: 1px solid #475569;
+  color: #94a3b8;
+  font: 700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  cursor: pointer;
+}
+
+.er-ability-torch.on {
+  border-color: #f59e0b;
+  color: #fef3c7;
+  background: rgba(120, 53, 15, 0.65);
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.25);
+}
+
 .er-ability-bar {
   position: fixed;
   right: 18px;

@@ -12,10 +12,9 @@ function normalizeGhostIds(room: RoomSnapshot): RoomSnapshot {
 }
 
 export interface GhostAbilitySync {
-  teleportCharges: number;
-  teleportRechargeSeconds: number;
-  hypnotizeCharges: number;
-  hypnotizeRechargeSeconds: number;
+  teleportChargesLeft: number;
+  hypnotizeChargesLeft: number;
+  maxChargesPerMatch: number;
 }
 
 type ConnectionState = 'connecting' | 'connected' | 'disconnected';
@@ -195,15 +194,14 @@ export class MatchClient {
   restartRoom(): void { this.send({ type: 'RESTART_ROOM' }); }
   sendInput(input: PlayerInput): void { this.send({ type: 'INPUT', input }); }
 
-  /** Read only server-authoritative rolling-window state for the local Ghost HUD. */
+  /** Read server-authoritative per-match lifetime charges for the local Ghost HUD. */
   getGhostAbilitySync(): GhostAbilitySync | null {
     const me = this.room?.players.find((player) => player.id === this.playerId);
     if (!me || me.role !== 'ghost') return null;
     return {
-      teleportCharges: me.usesLeft[0],
-      teleportRechargeSeconds: me.cooldowns[0],
-      hypnotizeCharges: me.usesLeft[1],
-      hypnotizeRechargeSeconds: me.cooldowns[1],
+      teleportChargesLeft: me.teleportChargesLeft ?? me.usesLeft[0],
+      hypnotizeChargesLeft: me.hypnotizeChargesLeft ?? me.usesLeft[1],
+      maxChargesPerMatch: me.maxChargesPerMatch ?? 2,
     };
   }
 }

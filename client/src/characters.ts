@@ -74,29 +74,99 @@ export interface CharacterRig {
   dispose?: () => void;
 }
 
-/** Apply a separate translucent spectral material pass to a newly-created rig. */
+const replicaUniformTime = { value: 0 };
+
+/** Advances the shared spectral scanline/rim pulse uniform for all active Decoy Replicas. */
+export function updateReplicaShaderTime(timeSec: number): void {
+  replicaUniformTime.value = timeSec;
+}
+
+const REPLICA_OVERLAP_NAME_RE = /wing|feather|ribbon|hair|lock|robe|skirt|hem|cape|scarf|halo|sash|coat|tail/i;
+
+/**
+ * Apply a spectral hologram material pass to a newly-created (or freshly GLB-upgraded)
+ * Survivor rig so every Decoy Replica keeps the owner's exact silhouette, wings, hair,
+ * ribbons, and gear while reading clearly as a translucent decoy.
+ */
 export function applyReplicaVisual(rig: CharacterRig): void {
+  rig.group.userData.isReplica = true;
   const spectralTint = new THREE.Color(0x73e6df);
+  const trackedClones = (rig.group.userData.replicaClonedMats as THREE.Material[] | undefined) ?? [];
+  rig.group.userData.replicaClonedMats = trackedClones;
+
   rig.group.traverse((obj) => {
+    if (obj.userData?.isVfx) {
+      obj.visible = false;
+      return;
+    }
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+
     const sourceMaterials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const isOverlapPart = REPLICA_OVERLAP_NAME_RE.test(mesh.name || '') || REPLICA_OVERLAP_NAME_RE.test(obj.parent?.name || '');
+
     mesh.material = sourceMaterials.map((source) => {
+      if (source.userData?.isReplicaClone) {
+        return source;
+      }
       const material = source.clone() as THREE.Material & {
         color?: THREE.Color;
         emissive?: THREE.Color;
         emissiveIntensity?: number;
+        onBeforeCompile?: (shader: THREE.WebGLProgramParametersWithUniforms) => void;
+        customProgramCacheKey?: () => string;
       };
+      material.userData.isReplicaClone = true;
       material.transparent = true;
-      material.opacity = Math.min(material.opacity, 0.62);
-      material.depthWrite = false;
-      if (material.color instanceof THREE.Color) material.color.lerp(spectralTint, 0.42);
+      material.opacity = 0.62;
+      // Disable depthWrite on overlapping wings/robes/hair/ribbons to eliminate z-fighting
+      material.depthWrite = !isOverlapPart && !source.transparent;
+      if (material.color instanceof THREE.Color) material.color.lerp(spectralTint, 0.34);
       if (material.emissive instanceof THREE.Color) {
-        material.emissive.lerp(spectralTint, 0.28);
-        material.emissiveIntensity = Math.min(material.emissiveIntensity ?? 0.2, 0.5);
+        material.emissive.lerp(spectralTint, 0.36);
+        material.emissiveIntensity = Math.min(Math.max(material.emissiveIntensity ?? 0.2, 0.26), 0.58);
       }
+
+      if (material instanceof THREE.MeshStandardMaterial || material instanceof THREE.MeshPhysicalMaterial) {
+        material.customProgramCacheKey = () => 'escape-room-replica-holo-v1';
+        material.onBeforeCompile = (shader) => {
+          shader.uniforms.uReplicaTime = replicaUniformTime;
+          shader.vertexShader = shader.vertexShader
+            .replace(
+              '#include <common>',
+              '#include <common>\nvarying vec3 vReplicaWorldPos;\nvarying vec3 vReplicaWorldNormal;'
+            )
+            .replace(
+              '#include <worldpos_vertex>',
+              '#include <worldpos_vertex>\nvReplicaWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvReplicaWorldNormal = normalize(mat3(modelMatrix) * objectNormal);'
+            );
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              '#include <common>\nuniform float uReplicaTime;\nvarying vec3 vReplicaWorldPos;\nvarying vec3 vReplicaWorldNormal;'
+            )
+            .replace(
+              '#include <dithering_fragment>',
+              `vec3 rView = normalize(cameraPosition - vReplicaWorldPos);
+               float rRim = pow(1.0 - max(dot(normalize(vReplicaWorldNormal), rView), 0.0), 2.4);
+               float rScan = 0.5 + 0.5 * sin(vReplicaWorldPos.y * 26.0 - uReplicaTime * 5.2);
+               float rBand = 0.06 + 0.14 * rScan;
+               gl_FragColor.rgb += vec3(0.32, 0.90, 0.86) * (rRim * 0.55 + rBand * 0.42);
+               #include <dithering_fragment>`
+            );
+        };
+        material.needsUpdate = true;
+      }
+
+      trackedClones.push(material);
       return material;
     });
+
+    if (isOverlapPart) {
+      mesh.renderOrder = 2;
+    }
   });
 }
 
@@ -1090,6 +1160,7 @@ export function createMedicAngelRig(): CharacterRig {
   healRing.rotation.x = -Math.PI / 2;
   healRing.position.y = 0.06;
   healRing.visible = false;
+  healRing.userData.isVfx = true;
   group.add(healRing);
 
   const moteCount = 28;
@@ -1116,6 +1187,7 @@ export function createMedicAngelRig(): CharacterRig {
   });
   const motePoints = new THREE.Points(moteGeo, moteMat);
   motePoints.visible = false;
+  motePoints.userData.isVfx = true;
   group.add(motePoints);
 
   // Load stylized floating winged golden-dress healer angel GLB asset
@@ -1169,8 +1241,9 @@ export function createMedicAngelRig(): CharacterRig {
         const name = node.name || '';
         const asMesh = node as THREE.Mesh;
         if (asMesh.isMesh) {
-          asMesh.castShadow = true;
-          asMesh.receiveShadow = true;
+          asMesh.userData.isSharedAsset = true;
+          asMesh.castShadow = !group.userData.isReplica;
+          asMesh.receiveShadow = !group.userData.isReplica;
 
           // Clone emissive-controlled materials (dress, wings, eyes) for isolated heal flare
           if (
@@ -1221,14 +1294,20 @@ export function createMedicAngelRig(): CharacterRig {
       prayerPivot = null;
       glowMats = collectedGlowMats;
       usingNewHealerGlb = true;
+      // Re-apply spectral hologram overlay if this Medic rig belongs to a Decoy Replica!
+      if (group.userData.isReplica) {
+        applyReplicaVisual(rigHandle);
+      }
     });
 
   const warmGoldFlare = new THREE.Color(0xfde047);
 
-  return {
+  const rigHandle: CharacterRig = {
     group,
     updateAnimation(speed, timeSec, optsOrTarget) {
+      const isReplica = Boolean(group.userData.isReplica);
       const healActive =
+        !isReplica &&
         Boolean(optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) && optsOrTarget.healActive);
 
       healFlare = THREE.MathUtils.lerp(healFlare, healActive ? 1.0 : 0.0, healActive ? 0.22 : 0.08);
@@ -1278,10 +1357,10 @@ export function createMedicAngelRig(): CharacterRig {
         }
       }
 
-      // Expanding ground heal ring + rising emerald motes
-      healRing.visible = healFlare > 0.03;
-      motePoints.visible = healFlare > 0.03;
-      if (healFlare > 0.03) {
+      // Expanding ground heal ring + rising emerald motes (never shown on Decoy Replicas)
+      healRing.visible = !isReplica && healFlare > 0.03;
+      motePoints.visible = !isReplica && healFlare > 0.03;
+      if (!isReplica && healFlare > 0.03) {
         const cycle = (timeSec * 0.9) % 1.0;
         const rScale = 0.9 + cycle * 6.2;
         healRing.scale.set(rScale, rScale, 1);
@@ -1306,6 +1385,7 @@ export function createMedicAngelRig(): CharacterRig {
       for (const m of glowMats) m.dispose();
     },
   };
+  return rigHandle;
 }
 
 // ---------- PIRATE CAPTAIN TRACKER RIG (Tricorn hat, dreads, red-cream sash, brass Ghost compass!) ----------

@@ -224,7 +224,7 @@ export const FLOOR_OPENINGS: OpeningDef[] = [
   { id: 'atrium_f3', kind: 'atrium', floor: 3, minX: -3.8, maxX: 3.8, minZ: -2.0, maxZ: 6.0 },
   { id: 'west_stair_f3', kind: 'stairwell', floor: 3, minX: -18.6, maxX: -15.4, minZ: -2.0, maxZ: 6.0 },
   { id: 'east_stair_f3', kind: 'stairwell', floor: 3, minX: 10.6, maxX: 13.8, minZ: -2.0, maxZ: 6.0 },
-  { id: 'hatch_f3_drop', kind: 'hatch', floor: 3, minX: -10.4, maxX: -7.6, minZ: 8.8, maxZ: 11.6 },
+  { id: 'hatch_f3_drop', kind: 'hatch', floor: 3, minX: -18.2, maxX: -15.4, minZ: 11.4, maxZ: 14.2 },
   // Floor 4 (Belfry & Sanctum)
   { id: 'atrium_f4', kind: 'atrium', floor: 4, minX: -3.2, maxX: 3.2, minZ: -2.0, maxZ: 6.0 },
   { id: 'east_stair_f4', kind: 'stairwell', floor: 4, minX: 15.4, maxX: 18.6, minZ: -2.0, maxZ: 6.0 },
@@ -363,12 +363,13 @@ function addUnderStairBoxes(s: StairRamp): void {
   const base = s.yStart;
   const span = s.zStart - s.zEnd;
   const rise = s.yEnd - s.yStart;
-  const bands: Array<[number, number]> = [[0.35, 0.55], [0.55, 0.75], [0.75, 1.0]];
+  const bands: Array<[number, number]> = [[0.42, 0.62], [0.62, 0.82], [0.82, 1.0]];
   for (const [t0, t1] of bands) {
     const zNear = s.zStart - t0 * span;
     const zFar = s.zStart - t1 * span;
-    const maxY = base + t0 * rise - 0.12;
-    if (maxY > base + 0.3) walls.push(makeWall(s.minX, s.maxX, zFar, zNear, floor, 'under_stair', base, maxY));
+    // Keep at least 0.65m below the stair ramp so Ghost (0.52m radius) & Survivors never snag!
+    const maxY = base + t0 * rise - 0.65;
+    if (maxY > base + 0.35) walls.push(makeWall(s.minX, s.maxX, zFar, zNear, floor, 'under_stair', base, maxY));
   }
 }
 
@@ -463,8 +464,8 @@ walls.push(
   makeWall(-18.65, -15.25, 5.85, 6.05, 3, 'railing'),
   makeWall(13.75, 13.95, -2.0, 6.0, 3, 'railing'),
   makeWall(10.55, 13.95, 5.85, 6.05, 3, 'railing'),
-  makeWall(-10.45, -7.55, 8.7, 8.85, 3, 'railing'),
-  makeWall(-10.5, -10.35, 8.7, 11.65, 3, 'railing'),
+  makeWall(-18.25, -15.35, 11.3, 11.45, 3, 'railing'),
+  makeWall(-15.45, -15.3, 11.3, 14.25, 3, 'railing'),
 );
 
 // ---- FLOOR 4: Belfry, Isolation Cells, Forbidden Records, High Sanctum, Observatory ----
@@ -703,6 +704,19 @@ export function resolveWallCollisions(
   pos.z = Math.max(-INTERIOR_MAX_Z + clearR, Math.min(INTERIOR_MAX_Z - clearR, pos.z));
   for (const b of WALL_BOXES) {
     if (wallPhase && b.kind !== 'outer') continue;
+    // Never let an under-stair support box snag a player actively climbing/descending that staircase
+    if (b.kind === 'under_stair') {
+      let onStairAbove = false;
+      for (const s of STAIRS) {
+        if (s.fromFloor !== b.floor) continue;
+        const sy = getStairElevation(s, pos.x, pos.z, clearR * 0.65);
+        if (sy !== null && pos.y >= sy - 0.38) {
+          onStairAbove = true;
+          break;
+        }
+      }
+      if (onStairAbove) continue;
+    }
     pushOutBox(pos, clearR, b);
   }
   if (!wallPhase) {
@@ -736,8 +750,8 @@ export function stepCharacterPhysics(
   const dxTotal = moveX * speed * dt;
   const dzTotal = moveZ * speed * dt;
   const distTotal = Math.hypot(dxTotal, dzTotal);
-  // Sub-step horizontal motion (<= 0.16m/step) so sprints & lag spikes never snag or tunnel railings/walls
-  const steps = Math.max(1, Math.min(8, Math.ceil(distTotal / 0.16)));
+  // Sub-step horizontal motion (<= 0.14m/step) so sprints & lag spikes never snag or tunnel railings/walls
+  const steps = Math.max(1, Math.min(10, Math.ceil(distTotal / 0.14)));
   const stepX = dxTotal / steps;
   const stepZ = dzTotal / steps;
   for (let s = 0; s < steps; s++) {

@@ -82,6 +82,9 @@ export interface PlayerSnapshot {
   stamina: number;
   cooldowns: [number, number, number, number, number];
   usesLeft: [number, number, number, number, number];
+  teleportChargesLeft: number;
+  hypnotizeChargesLeft: number;
+  maxChargesPerMatch: number;
   weaponCooldown: number;
   knifeSwingUntil: number;
   abilityEligibility: AbilityEligibility;

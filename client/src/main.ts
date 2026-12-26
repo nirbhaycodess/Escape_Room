@@ -9,7 +9,7 @@ import {
   type FloorLightingRig,
   type GraphicsQualityTier,
 } from './lighting';
-import { applyCorpsePose, applyReplicaVisual, createMedicAngelRig, createNunGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, yawToModelRotationY, type CharacterRig } from './characters';
+import { applyCorpsePose, applyReplicaVisual, createMedicAngelRig, createNunGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, updateReplicaShaderTime, yawToModelRotationY, type CharacterRig } from './characters';
 import { MatchClient } from './net';
 import type { DecoyReplica, DeathRemains, GhostId, HighPriorityEvent, RoomSnapshot, SurvivorClass, WorldEvent } from '../../shared/protocol';
 
@@ -93,10 +93,10 @@ function applyGraphicsTier(tier: GraphicsTier): void {
   const shadowSize = isCoarsePointer() ? 1024 : tier === 'high' ? 2048 : 1024;
   flashlight.castShadow = shadowsOn;
   flashlight.shadow.mapSize.set(shadowSize, shadowSize);
-  flashlight.shadow.camera.near = 0.25;
-  flashlight.shadow.camera.far = 28;
-  flashlight.shadow.bias = -0.0006;
-  flashlight.shadow.normalBias = 0.03;
+  flashlight.shadow.camera.near = 0.2;
+  flashlight.shadow.camera.far = 36;
+  flashlight.shadow.bias = -0.0005;
+  flashlight.shadow.normalBias = 0.025;
   if (flashlight.shadow.map) {
     flashlight.shadow.map.dispose();
     flashlight.shadow.map = null;
@@ -602,10 +602,11 @@ const playerGlow = new THREE.PointLight(0x9ec4be, 3.2, 5.2, 1.9);
 scene.add(playerGlow);
 
 // First-person flashlight parented directly to the camera so it aims naturally with your gaze
-const flashlight = new THREE.SpotLight(0xfff1d8, isCoarsePointer() ? 2.6 : 3.2, 24, 0.58, 0.65, 1.6);
+// Physically scaled candela intensity for Three.js r155+ (decay=1.35 gives clear hallway & close-wall visibility)
+const flashlight = new THREE.SpotLight(0xfff1d8, isCoarsePointer() ? 200 : 175, 40, 0.62, 0.58, 1.35);
 flashlight.castShadow = false;
-flashlight.position.set(0.18, -0.14, -0.12);
-flashlight.target.position.set(0, -0.05, -10);
+flashlight.position.set(0.14, -0.1, 0.06);
+flashlight.target.position.set(0, -0.06, -12);
 camera.add(flashlight);
 camera.add(flashlight.target);
 
@@ -671,27 +672,50 @@ function clearPlayerRigs(): void {
 }
 
 function setReplicaOpacity(rig: CharacterRig, opacity: number): void {
+  const clamped = Math.max(0, Math.min(0.7, opacity));
   rig.group.traverse((obj) => {
+    if (obj.userData?.isVfx) {
+      obj.visible = false;
+      return;
+    }
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const material of materials) {
       material.transparent = true;
-      material.opacity = Math.max(0, Math.min(0.7, opacity));
-      material.depthWrite = false;
+      material.opacity = clamped;
     }
   });
 }
 
 function disposeReplicaEntry(entry: ReplicaRigEntry): void {
   scene.remove(entry.rig.group);
+  const disposedMats = new Set<THREE.Material>();
   entry.rig.group.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
-    mesh.geometry.dispose();
+    // Never dispose shared GLTF asset geometries cached by getMedicAngelAsset()!
+    if (!mesh.userData?.isSharedAsset) {
+      mesh.geometry.dispose();
+    }
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    for (const material of materials) material.dispose();
+    for (const material of materials) {
+      if (!disposedMats.has(material)) {
+        disposedMats.add(material);
+        material.dispose();
+      }
+    }
   });
+  const trackedClones = entry.rig.group.userData?.replicaClonedMats as THREE.Material[] | undefined;
+  if (trackedClones) {
+    for (const m of trackedClones) {
+      if (!disposedMats.has(m)) {
+        disposedMats.add(m);
+        m.dispose();
+      }
+    }
+    trackedClones.length = 0;
+  }
   entry.rig.dispose?.();
 }
 
@@ -706,6 +730,7 @@ function syncReplicaRigs(replicas: DecoyReplica[], phase: RoomSnapshot['phase'],
     return;
   }
 
+  updateReplicaShaderTime(timeSec);
   const seen = new Set<string>();
   for (const replica of replicas) {
     seen.add(replica.id);
@@ -721,10 +746,11 @@ function syncReplicaRigs(replicas: DecoyReplica[], phase: RoomSnapshot['phase'],
     entry.rig.group.visible = true;
     entry.rig.group.position.set(replica.x, replica.y, replica.z);
     entry.rig.group.rotation.y = yawToModelRotationY(replica.yaw);
-    entry.rig.group.scale.setScalar(1 + Math.sin(timeSec * 2.4 + replica.id.length) * 0.012);
-    entry.rig.updateAnimation(0, timeSec, { targetPos: null });
+    // Gentle stationary idle hover/breathing (speed strictly 0)
+    entry.rig.group.scale.setScalar(1 + Math.sin(timeSec * 2.2 + replica.id.length) * 0.01);
+    entry.rig.updateAnimation(0, timeSec, { targetPos: null, healActive: false });
     const secondsLeft = Math.max(0, replica.expiresAt / 1000 - serverTime);
-    const pulse = 0.84 + Math.sin(timeSec * 7.5 + replica.x) * 0.09;
+    const pulse = 0.88 + Math.sin(timeSec * 6.5 + replica.x) * 0.08;
     setReplicaOpacity(entry.rig, 0.62 * pulse * (secondsLeft < 1 ? secondsLeft : 1));
   }
 
@@ -1047,12 +1073,13 @@ window.addEventListener('keydown', (e) => {
   horrorAudio.unlock();
   if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
   if (!e.repeat) {
-    if (e.code === 'KeyF') queuedInteract = true;
-    if (e.code === 'KeyT' && getActiveRole() === 'survivor') {
-      localFlashlightToggle = !localFlashlightToggle;
+    const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+    if (!typing && e.code === 'KeyF') queuedInteract = true;
+    if (!typing && e.code === 'KeyT' && getActiveRole() === 'survivor') {
+      toggleTorch();
     }
-    if (e.code === 'KeyE' && getActiveRole() === 'survivor') queuedAbility = 0;
-    if ((e.code === 'Digit3' || e.code === 'Numpad3' || e.code === 'KeyR') && getActiveRole() === 'survivor') queuedReplica = true;
+    if (!typing && e.code === 'KeyE' && getActiveRole() === 'survivor') queuedAbility = 0;
+    if (!typing && (e.code === 'Digit3' || e.code === 'Numpad3' || e.code === 'KeyR') && getActiveRole() === 'survivor') queuedReplica = true;
     if (getActiveRole() === 'ghost') {
       if (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') queuedAbility = 0; // Survivor Teleport
       if (e.code === 'Digit2' || e.code === 'Numpad2' || e.key === '2') queuedAbility = 1; // Hypnotize Survivor
@@ -1323,8 +1350,29 @@ const sensYVal = sensiPanel.querySelector('#sensYVal') as HTMLElement;
 const joyModeBtn = sensiPanel.querySelector('#joyModeBtn') as HTMLButtonElement;
 const handModeBtn = sensiPanel.querySelector('#handModeBtn') as HTMLButtonElement;
 
+const torchQuickBtn = document.createElement('button');
+torchQuickBtn.type = 'button';
+torchQuickBtn.className = 'er-pill-btn er-torch-btn on';
+torchQuickBtn.setAttribute('aria-label', 'Toggle Torch Flashlight');
+const syncTorchButtonUI = () => {
+  torchQuickBtn.classList.toggle('on', localFlashlightToggle);
+  torchQuickBtn.setAttribute('aria-pressed', localFlashlightToggle ? 'true' : 'false');
+  torchQuickBtn.textContent = localFlashlightToggle ? 'TORCH: ON [T]' : 'TORCH: OFF [T]';
+};
+const toggleTorch = () => {
+  horrorAudio.unlock();
+  localFlashlightToggle = !localFlashlightToggle;
+  syncTorchButtonUI();
+  if (typeof navigator.vibrate === 'function') navigator.vibrate(10);
+};
+syncTorchButtonUI();
+torchQuickBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  toggleTorch();
+});
+
 settingsDrawer.append(pillsWrap, sensiPanel);
-quickBar.append(gearBtn, floorBadge, settingsDrawer);
+quickBar.append(gearBtn, floorBadge, torchQuickBtn, settingsDrawer);
 document.body.appendChild(quickBar);
 
 // Survivor HP Bar + Key badge
@@ -1344,6 +1392,12 @@ const radarCtx = radarCanvas.getContext('2d')!;
 // Desktop Ability Hotbar
 const abilityBar = document.createElement('div');
 abilityBar.className = 'er-ability-bar';
+abilityBar.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest('button[data-action="torch"]') as HTMLButtonElement | null;
+  if (!btn) return;
+  e.stopPropagation();
+  toggleTorch();
+});
 document.body.appendChild(abilityBar);
 
 const hitMarker = document.createElement('div');
@@ -1620,7 +1674,7 @@ const triggerTouchAction = (action: string, isDown: boolean) => {
   if (!isDown) return;
   if (typeof navigator.vibrate === 'function') navigator.vibrate(action === 'knife' ? 18 : 10);
   if (action === 'interact') queuedInteract = true;
-  else if (action === 'light') localFlashlightToggle = !localFlashlightToggle;
+  else if (action === 'light') toggleTorch();
   else if (action === 'sprint') touchSprintToggle = !touchSprintToggle;
   else if (action === 'surv_ab') queuedAbility = 0;
   else if (action === 'replica') queuedReplica = true;
@@ -1898,8 +1952,8 @@ let activeRole: 'survivor' | 'ghost' = 'survivor';
 let antiGravTimer = 0;
 let soloGhostCd: [number, number, number, number, number] = [0, 0, 0, 0, 0];
 let soloGhostUses: [number, number, number, number, number] = [2, 2, -1, -1, -1];
-let soloTeleportHistory: number[] = [];
-let soloHypnotizeHistory: number[] = [];
+let soloTeleportChargesLeft = 2;
+let soloHypnotizeChargesLeft = 2;
 let soloTeleportPendingUntil = 0;
 let soloTeleportTarget: { x: number; y: number; z: number } | null = null;
 let soloHypnoUntil = 0;
@@ -2521,9 +2575,10 @@ function animate(now: number): void {
             ? (sprint ? 9.6 : GHOST_BASE_SPEED)
             : (sprint ? 6.8 : SURVIVOR_BASE_SPEED);
         stepCharacterPhysics(localPredState, moveX, 0, moveZ, predSpeed, predRadius, dt, false, remoteOpenDoors, false);
-        // Soft reconciliation lerp toward authoritative server position on small drift
+        // Soft reconciliation lerp toward authoritative server position (gentler on Y so stairs never rubber-band!)
         localPredState.x += (me.x - localPredState.x) * 0.14;
-        localPredState.y += (me.y - localPredState.y) * 0.22;
+        const yDrift = Math.abs(me.y - localPredState.y);
+        localPredState.y += (me.y - localPredState.y) * (yDrift > 0.9 ? 0.35 : 0.09);
         localPredState.z += (me.z - localPredState.z) * 0.14;
         localSmoothPos.set(localPredState.x, localPredState.y, localPredState.z);
       } else {
@@ -2635,19 +2690,11 @@ function animate(now: number): void {
     openedSpotId = localOpenedSpotId;
     soloEvents = soloEvents.filter((ev) => ev.until > soloClock);
 
-    // Rolling 60s window for Solo Teleport
-    soloTeleportHistory = soloTeleportHistory.filter((t) => soloClock - t < 60);
-    soloGhostUses[0] = Math.max(0, 2 - soloTeleportHistory.length);
-    soloGhostCd[0] =
-      soloGhostUses[0] === 0 && soloTeleportHistory.length > 0
-        ? Math.max(0, 60 - (soloClock - soloTeleportHistory[0]))
-        : 0;
-    soloHypnotizeHistory = soloHypnotizeHistory.filter((t) => soloClock - t < 60);
-    soloGhostUses[1] = Math.max(0, 2 - soloHypnotizeHistory.length);
-    soloGhostCd[1] =
-      soloGhostUses[1] === 0 && soloHypnotizeHistory.length > 0
-        ? Math.max(0, 60 - (soloClock - soloHypnotizeHistory[0]))
-        : 0;
+    // Per-match lifetime cap (2 uses each) for Solo Teleport & Hypnotize
+    soloGhostUses[0] = soloTeleportChargesLeft;
+    soloGhostCd[0] = 0;
+    soloGhostUses[1] = soloHypnotizeChargesLeft;
+    soloGhostCd[1] = 0;
 
     if (soloTeleportTarget && soloClock >= soloTeleportPendingUntil) {
       gState.x = soloTeleportTarget.x;
@@ -2729,8 +2776,9 @@ function animate(now: number): void {
         horrorAudio.playRadarPing();
         pushSoloNotice('MEDIC HEAL +35 HP! (Emerald Aura Active)', 2.6);
       } else if (activeRole === 'ghost') {
-        if (queuedAbility === 0 && soloTeleportHistory.length < 2 && !soloTeleportTarget) {
-          soloTeleportHistory.push(soloClock);
+        if (queuedAbility === 0 && soloTeleportChargesLeft > 0 && !soloTeleportTarget) {
+          soloTeleportChargesLeft -= 1;
+          soloGhostUses[0] = soloTeleportChargesLeft;
           const ang = Math.atan2(gState.z - sState.z, gState.x - sState.x);
           const lx = sState.x + Math.cos(ang) * 2.0;
           const lz = sState.z + Math.sin(ang) * 2.0;
@@ -2740,12 +2788,16 @@ function animate(now: number): void {
           soloTeleportTarget = { x: tx, y: sState.y, z: tz };
           soloTeleportPendingUntil = soloClock + 0.6;
           soloEvents.push({ kind: 'teleport_warn', id: `tp_${soloClock}`, x: tx, y: sState.y, z: tz, until: soloClock + 0.85 });
-          pushSoloNotice('Teleporting 2m from Survivor…', 1.4);
-        } else if (queuedAbility === 1 && soloHypnotizeHistory.length < 2) {
-          soloHypnotizeHistory.push(soloClock);
-          soloGhostUses[1] = Math.max(0, 2 - soloHypnotizeHistory.length);
+          pushSoloNotice(`Teleporting 2m from Survivor (${soloTeleportChargesLeft}/2 left)…`, 1.4);
+        } else if (queuedAbility === 0 && soloTeleportChargesLeft <= 0) {
+          pushSoloNotice('Survivor Teleport exhausted (0/2 — match used).', 1.8);
+        } else if (queuedAbility === 1 && soloHypnotizeChargesLeft > 0) {
+          soloHypnotizeChargesLeft -= 1;
+          soloGhostUses[1] = soloHypnotizeChargesLeft;
           soloHypnoUntil = soloClock + 10.0;
-          pushSoloNotice('Hypnotize cast (10s)!', 2.4);
+          pushSoloNotice(`Hypnotize cast (10s, ${soloHypnotizeChargesLeft}/2 left)!`, 2.4);
+        } else if (queuedAbility === 1 && soloHypnotizeChargesLeft <= 0) {
+          pushSoloNotice('Hypnotize Survivor exhausted (0/2 — match used).', 1.8);
         }
       }
       queuedAbility = null;
@@ -2953,9 +3005,10 @@ function animate(now: number): void {
     camera.rotation.set(THREE.MathUtils.clamp(viewerPitch, -0.28, 0.28), viewYaw, 0, 'YXZ');
     floorLightingRig.quality = gfxTier;
     updateFloorLightingTransition(floorLightingRig, floorTransitionState, camera.position.y, dt);
-    flashlight.intensity = 1.2;
+    flashlight.intensity = 18;
+    flashlight.distance = 14;
     flashlight.castShadow = false;
-    playerGlow.intensity = 0.8;
+    playerGlow.intensity = 1.6;
   } else if (online && me?.status === 'DEAD' && deathAnchor) {
     // Grounded death-spot spectate view hovering just above victim's fallen body (mouse-look free!)
     if (currentFov !== 75) { currentFov = 75; camera.fov = 75; camera.updateProjectionMatrix(); }
@@ -2997,21 +3050,22 @@ function animate(now: number): void {
     if (role === 'survivor') {
       const mobileLight = isCoarsePointer();
       ambient.color.setHex(activePreset.hemiSky);
-      ambient.intensity = mobileLight ? 0.34 : 0.24;
+      ambient.intensity = mobileLight ? 0.36 : 0.26;
 
+      // Physically scaled torch beam so corridors, stairs, keys, lockers & blood pools are crystal clear
       flashlight.color.setHex(0xfff1d8);
-      flashlight.distance = 24;
-      flashlight.angle = 0.58;
-      flashlight.penumbra = 0.65;
-      flashlight.decay = 1.6;
-      const baseBeam = mobileLight ? 2.6 : 3.2;
-      flashlight.intensity = flashlightEnabled ? baseBeam + Math.sin(now * 0.031) * 0.14 : 0;
+      flashlight.distance = mobileLight ? 42 : 38;
+      flashlight.angle = 0.62;
+      flashlight.penumbra = 0.58;
+      flashlight.decay = 1.35;
+      const baseBeam = mobileLight ? 205 : 175;
+      flashlight.intensity = flashlightEnabled ? baseBeam + Math.sin(now * 0.031) * 10 : 0;
       flashlight.castShadow = flashlightEnabled && gfxTier !== 'low';
-      playerGlow.color.setHex(activePreset.accentColor);
-      playerGlow.position.set(viewerX, viewerY + 1.45, viewerZ);
-      playerGlow.intensity = flashlightEnabled ? (mobileLight ? 3.8 : 2.8) : (mobileLight ? 1.15 : 0.65);
-      playerGlow.distance = mobileLight ? 6.4 : 5.0;
-      playerGlow.decay = mobileLight ? 1.7 : 1.9;
+      playerGlow.color.setHex(0xfff1d8);
+      playerGlow.position.set(viewerX, viewerY + 1.48, viewerZ);
+      playerGlow.intensity = flashlightEnabled ? (mobileLight ? 6.0 : 4.5) : (mobileLight ? 1.4 : 0.85);
+      playerGlow.distance = mobileLight ? 8.2 : 6.8;
+      playerGlow.decay = 1.6;
     } else {
       // Crisp eerie hunter night-vision for Ghost (keeps floor transition tint while staying clearly readable!)
       ambient.color.setHex(0x7c8a96);
@@ -3170,6 +3224,9 @@ function animate(now: number): void {
         ? `<b style="color:#f59e0b">RECHARGE ${Math.ceil(replicaCd)}s</b>`
         : '<b style="color:#8ffcff">READY</b>';
     nextAbilityHtml +=
+      `<button type="button" data-action="torch" class="er-ability-torch${localFlashlightToggle ? ' on' : ''}">` +
+        `[T] TORCH: <b>${localFlashlightToggle ? 'ON' : 'OFF'}</b>` +
+      `</button>` +
       `<div class="er-ability-card" style="border-color:${replicaSeconds > 0 ? '#8ffcff' : '#334155'}">` +
         `<b style="color:#8ffcff">3 / R — Decoy Replica</b>` +
         `<span>${replicaSeconds > 0 ? 'Active for ' + Math.ceil(replicaSeconds) + 's' : '1 active replica • 35s cooldown'} • ${replicaState}</span>` +
@@ -3177,22 +3234,31 @@ function animate(now: number): void {
       `</div>`;
   } else {
     const sync = online ? network.getGhostAbilitySync() : null;
-    const tpCharges = sync?.teleportCharges ?? (online && me ? me.usesLeft[0] : soloGhostUses[0]);
-    const tpRecharge = sync?.teleportRechargeSeconds ?? (online && me ? me.cooldowns[0] : soloGhostCd[0]);
-    const hypCharges = sync?.hypnotizeCharges ?? (online && me ? me.usesLeft[1] : soloGhostUses[1]);
-    const hypRecharge = sync?.hypnotizeRechargeSeconds ?? (online && me ? me.cooldowns[1] : soloGhostCd[1]);
-    const ghostCard = (key: string, name: string, instruction: string, cd: number, uses: number, accent: string) =>
-      `<div class="er-ability-card" style="border-color:${cd > 0 ? '#334155' : accent}">` +
-        `<b style="color:${accent}">${key} — ${name}</b>` +
-        `<span>${uses >= 0 ? `${uses}/2 charges in 60s` : 'Charges: ∞'} • ${cd > 0 ? `recharge ${Math.ceil(cd)}s` : 'ready'}</span>` +
-        `<small>${instruction}</small>` +
-      `</div>`;
+    const maxCharges = sync?.maxChargesPerMatch ?? 2;
+    const tpCharges = sync?.teleportChargesLeft ?? (online && me ? me.teleportChargesLeft : soloGhostUses[0]);
+    const hypCharges = sync?.hypnotizeChargesLeft ?? (online && me ? me.hypnotizeChargesLeft : soloGhostUses[1]);
+    const ghostLimitedCard = (key: string, name: string, instruction: string, uses: number, accent: string) => {
+      const exhausted = uses <= 0;
+      const statusText = exhausted ? `0/${maxCharges} (MATCH USED)` : `${uses}/${maxCharges} left`;
+      return (
+        `<div class="er-ability-card" style="border-color:${exhausted ? '#334155' : accent};opacity:${exhausted ? '0.68' : '1'}">` +
+          `<b style="color:${exhausted ? '#94a3b8' : accent}">${key} — ${name}</b>` +
+          `<span>${statusText}</span>` +
+          `<small>${instruction}</small>` +
+        `</div>`
+      );
+    };
+    const wCd = online && me ? me.weaponCooldown : soloWeaponCd;
     nextAbilityHtml =
-      ghostCard('LMB', 'Knife / Scythe Strike', 'Face a Survivor up close and strike (25 HP / hit, 4 hits to kill).', online && me ? me.weaponCooldown : soloWeaponCd, -1, '#fb7185') +
-      ghostCard('1', 'Survivor Teleport', 'Teleport 2m from the nearest Survivor anywhere (max 2 per 60s).', tpRecharge, tpCharges, '#a855f7') +
-      ghostCard('2', 'Hypnotize Survivor', 'Aim at a Survivor to hypnotize them (max 2 per 60s).', hypRecharge, hypCharges, '#e879f9') +
-      `<div class="er-ability-card"><b>WASD / Left Stick — Move (1.5x Speed)</b><span>Charges: ∞ • Recharge: —</span><small>Move the Ghost at Predatory Speed.</small></div>` +
-      `<div class="er-ability-card"><b>F — Inspect / Open Locker</b><span>Charges: ∞ • Recharge: —</span><small>Inspect or open a nearby locker/hiding spot.</small></div>`;
+      `<div class="er-ability-card" style="border-color:${wCd > 0 ? '#334155' : '#fb7185'}">` +
+        `<b style="color:#fb7185">LMB — Knife / Scythe Strike</b>` +
+        `<span>Charges: ∞ • ${wCd > 0 ? `cooldown ${wCd.toFixed(1)}s` : 'ready'}</span>` +
+        `<small>Face a Survivor up close and strike (25 HP / hit, 4 hits to kill).</small>` +
+      `</div>` +
+      ghostLimitedCard('1', 'Survivor Teleport', 'Teleport 2m from the nearest living Survivor (max 2 per match).', tpCharges, '#a855f7') +
+      ghostLimitedCard('2', 'Hypnotize Survivor', 'Aim at a visible living Survivor to hypnotize them (max 2 per match).', hypCharges, '#e879f9') +
+      `<div class="er-ability-card"><b>WASD / Left Stick — Move (1.5x Speed)</b><span>Charges: ∞</span><small>Move the Ghost at Predatory Speed.</small></div>` +
+      `<div class="er-ability-card"><b>F — Inspect / Open Locker</b><span>Charges: ∞</span><small>Inspect or open a nearby locker/hiding spot.</small></div>`;
   }
   if (nextAbilityHtml !== lastAbilityHtml) {
     lastAbilityHtml = nextAbilityHtml;
@@ -3202,6 +3268,10 @@ function animate(now: number): void {
   // Toggle Touch HUD & immersive mobile fullscreen mode cleanly (hides extra tab/HUD info on mobile!)
   const inPlayView = (online && me?.status !== 'DEAD') || soloMode;
   const mobilePlay = isCoarsePointer() && inPlayView;
+  torchQuickBtn.style.display =
+    inPlayView && role === 'survivor' && (!online || me?.status === 'ALIVE' || me?.status === 'HIDDEN')
+      ? 'inline-flex'
+      : 'none';
   if (document.body.classList.contains('er-mobile-play') !== mobilePlay) {
     document.body.classList.toggle('er-mobile-play', mobilePlay);
     if (!mobilePlay) settingsDrawer.classList.remove('open');
@@ -3248,18 +3318,17 @@ function animate(now: number): void {
         `</div>`;
     } else {
       const sync = online ? network.getGhostAbilitySync() : null;
-      const tpCd = sync?.teleportRechargeSeconds ?? (online && me ? me.cooldowns[0] : soloGhostCd[0]);
-      const tpUses = sync?.teleportCharges ?? (online && me ? me.usesLeft[0] : soloGhostUses[0]);
-      const hypCd = sync?.hypnotizeRechargeSeconds ?? (online && me ? me.cooldowns[1] : soloGhostCd[1]);
-      const hypUses = sync?.hypnotizeCharges ?? (online && me ? me.usesLeft[1] : soloGhostUses[1]);
+      const maxCharges = sync?.maxChargesPerMatch ?? 2;
+      const tpUses = sync?.teleportChargesLeft ?? (online && me ? me.teleportChargesLeft : soloGhostUses[0]);
+      const hypUses = sync?.hypnotizeChargesLeft ?? (online && me ? me.hypnotizeChargesLeft : soloGhostUses[1]);
       const wCd = online && me ? me.weaponCooldown : soloWeaponCd;
-      const tpSub = tpCd > 0 ? `${Math.ceil(tpCd)}s` : `${tpUses}/2`;
-      const hypSub = hypCd > 0 ? `${Math.ceil(hypCd)}s` : `${hypUses}/2`;
+      const tpSub = tpUses <= 0 ? `0/${maxCharges} USED` : `${tpUses}/${maxCharges}`;
+      const hypSub = hypUses <= 0 ? `0/${maxCharges} USED` : `${hypUses}/${maxCharges}`;
       nextTouchHtml =
         `<div class="er-touch-row">` +
           `<button type="button" class="er-tbtn${touchSprintToggle ? ' active' : ''}" data-action="sprint" aria-label="Toggle Sprint">RUN<small>${touchSprintToggle ? 'ON' : 'OFF'}</small></button>` +
-          `<button type="button" class="er-tbtn ghost-ab${tpCd > 0 ? ' cooldown' : ''}" data-action="tp" aria-label="Survivor Teleport">TP<small>${tpSub}</small></button>` +
-          `<button type="button" class="er-tbtn ghost-ab${hypCd > 0 ? ' cooldown' : ''}" data-action="hypno" aria-label="Hypnotize Survivor">HYPNO<small>${hypSub}</small></button>` +
+          `<button type="button" class="er-tbtn ghost-ab${tpUses <= 0 ? ' locked' : ''}" data-action="tp" aria-label="Survivor Teleport">TP<small>${tpSub}</small></button>` +
+          `<button type="button" class="er-tbtn ghost-ab${hypUses <= 0 ? ' locked' : ''}" data-action="hypno" aria-label="Hypnotize Survivor">HYPNO<small>${hypSub}</small></button>` +
         `</div>` +
         `<div class="er-touch-row">` +
           `<button type="button" class="er-tbtn" data-action="interact" aria-label="Inspect Locker or Open Door">USE<small>F</small></button>` +

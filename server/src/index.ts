@@ -48,6 +48,7 @@ import {
   getSupportHeight,
   hasLineOfSight,
   isPointBlockedBySolid,
+  resolveWallCollisions,
   stepCharacterPhysics,
 } from '../../shared/map.js';
 
@@ -69,7 +70,7 @@ const ESCAPE_MODE: EscapeMode = 'ALL_ALIVE_OR_TIMER'; // 'ALL_ALIVE_OR_TIMER' | 
 const EXTRACTION_WINDOW_SEC = 28.0;
 const GHOST_ID: GhostId = 'nun_phantom';
 const SURVIVOR_CLASSES: SurvivorClass[] = ['tracker', 'medic', 'veil', 'warden'];
-const GHOST_USE_WINDOW_MS = 60_000;
+const GHOST_MAX_CHARGES_PER_MATCH = 2;
 const TELEPORT_TELEGRAPH_SEC = 0.6;
 const HYPNOTIZE_DURATION_SEC = 10.0;
 const REPLICA_DURATION_MS = 120_000;
@@ -98,9 +99,9 @@ type Player = PlayerSnapshot & {
   pendingFire: boolean;
   pendingInteract: boolean;
   pendingReplica: boolean;
-  // Authoritative rolling windows. Entries are epoch milliseconds.
-  teleportUses: number[];
-  hypnotizeUses: number[];
+  // Authoritative per-match lifetime charge counters (never regenerate during a match).
+  teleportChargesLeft: number;
+  hypnotizeChargesLeft: number;
   teleportTarget: { x: number; y: number; z: number } | null;
   replicaCooldown: number;
   replicaExpiresAt: number;
@@ -224,21 +225,13 @@ function setAbilityFeedback(
   emitEvent(r, { kind: 'ability_cast', actorId, ability: action, accepted }, actorId);
 }
 
-function pruneRollingUses(uses: number[], nowMs: number): number[] {
-  return uses.filter((usedAt) => nowMs - usedAt < GHOST_USE_WINDOW_MS);
-}
-
-function updateGhostRollingState(p: Player, nowMs: number): void {
-  p.teleportUses = pruneRollingUses(p.teleportUses, nowMs);
-  p.hypnotizeUses = pruneRollingUses(p.hypnotizeUses, nowMs);
-  p.usesLeft[0] = Math.max(0, 2 - p.teleportUses.length);
-  p.usesLeft[1] = Math.max(0, 2 - p.hypnotizeUses.length);
-  p.cooldowns[0] = p.teleportUses.length >= 2
-    ? Math.max(0, (GHOST_USE_WINDOW_MS - (nowMs - p.teleportUses[0])) / 1000)
-    : 0;
-  p.cooldowns[1] = p.hypnotizeUses.length >= 2
-    ? Math.max(0, (GHOST_USE_WINDOW_MS - (nowMs - p.hypnotizeUses[0])) / 1000)
-    : 0;
+function syncGhostLifetimeCharges(p: Player): void {
+  p.teleportChargesLeft = Math.max(0, Math.min(GHOST_MAX_CHARGES_PER_MATCH, p.teleportChargesLeft));
+  p.hypnotizeChargesLeft = Math.max(0, Math.min(GHOST_MAX_CHARGES_PER_MATCH, p.hypnotizeChargesLeft));
+  p.usesLeft[0] = p.teleportChargesLeft;
+  p.usesLeft[1] = p.hypnotizeChargesLeft;
+  p.cooldowns[0] = 0;
+  p.cooldowns[1] = 0;
 }
 
 function shuffle<T>(items: readonly T[]): T[] {
@@ -252,7 +245,7 @@ function shuffle<T>(items: readonly T[]): T[] {
 
 function initialUsesLeft(role: Role | null, sClass: SurvivorClass | null): [number, number, number, number, number] {
   if (role === 'ghost') {
-    // [Survivor Teleport (2/60s rolling), Hypnotize Survivor (2/60s rolling), unused, unused, unused]
+    // [Survivor Teleport (2/match), Hypnotize Survivor (2/match), unused, unused, unused]
     return [2, 2, -1, -1, -1];
   }
   // Survivors: Slot 0 is class active ability
@@ -417,6 +410,7 @@ function createPlayer(id: string, ws: WebSocket, name: string, index: number): P
     stamina: 100,
     cooldowns: [0, 0, 0, 0, 0],
     usesLeft: [-1, -1, -1, -1, -1],
+    maxChargesPerMatch: GHOST_MAX_CHARGES_PER_MATCH,
     weaponCooldown: 0,
     knifeSwingUntil: 0,
     abilityEligibility: { ...DEFAULT_ELIGIBILITY },
@@ -447,8 +441,8 @@ function createPlayer(id: string, ws: WebSocket, name: string, index: number): P
     pendingFire: false,
     pendingInteract: false,
     pendingReplica: false,
-    teleportUses: [],
-    hypnotizeUses: [],
+    teleportChargesLeft: GHOST_MAX_CHARGES_PER_MATCH,
+    hypnotizeChargesLeft: GHOST_MAX_CHARGES_PER_MATCH,
     teleportTarget: null,
     input: blankInput(),
   };
@@ -520,8 +514,6 @@ function snapshot(r: Room, recipientId?: string): RoomSnapshot {
         pendingFire,
         pendingInteract,
         pendingReplica,
-        teleportUses,
-        hypnotizeUses,
         teleportTarget,
         ...p
       }) => {
@@ -610,6 +602,7 @@ function resetMatchEntities(r: Room, clearRoles = false, rerollObjectives = true
       stamina: 100,
       cooldowns: [0, 0, 0, 0, 0] as [number, number, number, number, number],
       usesLeft: initialUsesLeft(p.role, p.survivorClass),
+      maxChargesPerMatch: GHOST_MAX_CHARGES_PER_MATCH,
       weaponCooldown: 0,
       knifeSwingUntil: 0,
       abilityEligibility:
@@ -640,8 +633,8 @@ function resetMatchEntities(r: Room, clearRoles = false, rerollObjectives = true
       pendingFire: false,
       pendingInteract: false,
       pendingReplica: false,
-      teleportUses: [],
-      hypnotizeUses: [],
+      teleportChargesLeft: GHOST_MAX_CHARGES_PER_MATCH,
+      hypnotizeChargesLeft: GHOST_MAX_CHARGES_PER_MATCH,
       teleportTarget: null,
       input: blankInput(),
     });
@@ -959,19 +952,25 @@ function findTeleportLandingNear(
         if (Math.abs(cx) > 19.0 || Math.abs(cz) > 15.0) continue;
         const cy = getSupportHeight(cx, cz, target.y, GHOST_RADIUS);
         if (Math.abs(cy - target.y) > 1.4) continue;
+        // Validate full Ghost capsule clearance (radius 0.52m), not just center point!
+        const probe = { x: cx, y: cy, z: cz };
+        resolveWallCollisions(probe, GHOST_RADIUS, r.openDoors, false);
+        if (Math.hypot(probe.x - cx, probe.z - cz) > 0.16) continue;
+        const settledY = getSupportHeight(probe.x, probe.z, cy, GHOST_RADIUS);
+        if (Math.abs(settledY - target.y) > 1.4) continue;
         if (
-          isPointBlockedBySolid(cx, cy + 1.0, cz, r.openDoors) ||
-          isPointBlockedBySolid(cx, cy + 1.7, cz, r.openDoors)
+          isPointBlockedBySolid(probe.x, settledY + 1.0, probe.z, r.openDoors) ||
+          isPointBlockedBySolid(probe.x, settledY + 1.7, probe.z, r.openDoors)
         ) {
           continue;
         }
         if (
           requireLOS &&
-          !hasLineOfSight(cx, cy + 1.2, cz, target.x, target.y + 1.2, target.z, r.openDoors)
+          !hasLineOfSight(probe.x, settledY + 1.2, probe.z, target.x, target.y + 1.2, target.z, r.openDoors)
         ) {
           continue;
         }
-        return { x: cx, y: cy, z: cz };
+        return { x: probe.x, y: settledY, z: probe.z };
       }
     }
   }
@@ -984,8 +983,7 @@ function handleGhostAbility(r: Room, p: Player, slot: 0 | 1, ss: Player[]): void
     return;
   }
 
-  const nowMs = Math.round(r.timeSec * 1000);
-  updateGhostRollingState(p, nowMs);
+  syncGhostLifetimeCharges(p);
 
   // Slot 0: Survivor Teleport — no aim required, works from anywhere, lands 2m from nearest Survivor!
   if (slot === 0) {
@@ -993,8 +991,8 @@ function handleGhostAbility(r: Room, p: Player, slot: 0 | 1, ss: Player[]): void
       setAbilityFeedback(r, p.id, 'teleport', false, 'CAST_IN_PROGRESS', 'Survivor Teleport is already arriving.');
       return;
     }
-    if (p.teleportUses.length >= 2) {
-      setAbilityFeedback(r, p.id, 'teleport', false, 'ROLLING_LIMIT', 'Survivor Teleport is recharging; max 2 uses per 60s.');
+    if (p.teleportChargesLeft <= 0) {
+      setAbilityFeedback(r, p.id, 'teleport', false, 'NO_CHARGES', 'Survivor Teleport exhausted (0/2 — match used).');
       return;
     }
     const eligible = ss.filter((s) => s.status === 'ALIVE' || s.status === 'HIDDEN');
@@ -1012,10 +1010,10 @@ function handleGhostAbility(r: Room, p: Player, slot: 0 | 1, ss: Player[]): void
     const nearest = pool[0];
     const landing = findTeleportLandingNear(r, p, nearest);
 
-    p.teleportUses.push(nowMs);
+    p.teleportChargesLeft = Math.max(0, p.teleportChargesLeft - 1);
     p.teleportTarget = landing;
     p.teleportPendingUntil = r.timeSec + TELEPORT_TELEGRAPH_SEC;
-    updateGhostRollingState(p, nowMs);
+    syncGhostLifetimeCharges(p);
     r.events.push({
       kind: 'teleport_warn',
       id: crypto.randomUUID().slice(0, 6),
@@ -1024,14 +1022,14 @@ function handleGhostAbility(r: Room, p: Player, slot: 0 | 1, ss: Player[]): void
       z: landing.z,
       until: r.timeSec + TELEPORT_TELEGRAPH_SEC + 0.25,
     });
-    setAbilityFeedback(r, p.id, 'teleport', true, 'TELEPORT_QUEUED', `Teleporting near ${nearest.name}…`);
+    setAbilityFeedback(r, p.id, 'teleport', true, 'TELEPORT_QUEUED', `Teleporting near ${nearest.name} (${p.teleportChargesLeft}/${GHOST_MAX_CHARGES_PER_MATCH} left)…`);
     return;
   }
 
   const target = ss.find((s) => s.id === p.input.abilityTargetId) ?? null;
 
-  if (p.hypnotizeUses.length >= 2) {
-    setAbilityFeedback(r, p.id, 'hypnotize', false, 'ROLLING_LIMIT', 'Hypnotize Survivor is recharging; max 2 uses per 60s.');
+  if (p.hypnotizeChargesLeft <= 0) {
+    setAbilityFeedback(r, p.id, 'hypnotize', false, 'NO_CHARGES', 'Hypnotize Survivor exhausted (0/2 — match used).');
     return;
   }
   if (!target || target.status !== 'ALIVE' || target.invisibleUntil > r.timeSec) {
@@ -1059,13 +1057,13 @@ function handleGhostAbility(r: Room, p: Player, slot: 0 | 1, ss: Player[]): void
     return;
   }
 
-  p.hypnotizeUses.push(nowMs);
+  p.hypnotizeChargesLeft = Math.max(0, p.hypnotizeChargesLeft - 1);
   target.hypnotizedUntil = r.timeSec + HYPNOTIZE_DURATION_SEC;
   target.hypnotizedByX = p.x;
   target.hypnotizedByY = p.y;
   target.hypnotizedByZ = p.z;
-  updateGhostRollingState(p, nowMs);
-  setAbilityFeedback(r, p.id, 'hypnotize', true, 'HYPNOTIZED', `${target.name} is hypnotized for 10s.`);
+  syncGhostLifetimeCharges(p);
+  setAbilityFeedback(r, p.id, 'hypnotize', true, 'HYPNOTIZED', `${target.name} is hypnotized for 10s (${p.hypnotizeChargesLeft}/${GHOST_MAX_CHARGES_PER_MATCH} left).`);
 }
 
 function handleGhostFire(r: Room, g: Player, ss: Player[]): void {
@@ -1339,9 +1337,9 @@ function step(r: Room) {
     p.antiGravActive = p.role === 'ghost' && p.antiGrav > 0;
     p.antiGravTime = p.antiGravActive ? p.antiGrav : 0;
 
-    // Keep both Ghost rolling windows authoritative and synchronized every snapshot.
+    // Keep Ghost per-match lifetime charges authoritative every snapshot.
     if (p.role === 'ghost') {
-      updateGhostRollingState(p, Math.round(r.timeSec * 1000));
+      syncGhostLifetimeCharges(p);
 
       // Finish pending dark-smoke teleport arrival
       if (p.teleportTarget && r.timeSec >= p.teleportPendingUntil) {
