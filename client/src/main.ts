@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import './game.css';
 import { buildArena, createBloodPoolPBR } from './arena';
+import {
+  FLOOR_VISUAL_PRESETS,
+  createFloorTransitionState,
+  getQualityExposureOffset,
+  updateFloorLightingTransition,
+  type FloorLightingRig,
+  type GraphicsQualityTier,
+} from './lighting';
 import { applyCorpsePose, applyReplicaVisual, createMedicAngelRig, createNunGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, yawToModelRotationY, type CharacterRig } from './characters';
 import { MatchClient } from './net';
 import type { DecoyReplica, DeathRemains, GhostId, HighPriorityEvent, RoomSnapshot, SurvivorClass, WorldEvent } from '../../shared/protocol';
@@ -47,7 +55,7 @@ scene.background = new THREE.Color(0x091110);
 scene.fog = new THREE.FogExp2(0x0b1514, 0.046);
 
 // ---- Adaptive Graphics Quality Tier (Low / Med / High for Mobile, Tablet & Desktop) ----
-type GraphicsTier = 'low' | 'med' | 'high';
+type GraphicsTier = GraphicsQualityTier;
 const isCoarsePointer = (): boolean =>
   Boolean(window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
 const detectDefaultGfxTier = (): GraphicsTier => {
@@ -68,15 +76,17 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
 document.body.appendChild(renderer.domElement);
 
-const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.12, 80);
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.12, 140);
 
 function applyGraphicsTier(tier: GraphicsTier): void {
   gfxTier = tier;
+  if (floorLightingRig) floorLightingRig.quality = tier;
   const dpr = window.devicePixelRatio || 1;
   const maxRatio = tier === 'low' ? 1.0 : tier === 'med' ? 1.25 : 1.5;
   renderer.setPixelRatio(Math.min(dpr, maxRatio));
   renderer.setSize(window.innerWidth, window.innerHeight);
-  camera.far = tier === 'low' ? 52 : tier === 'med' ? 68 : 85;
+  camera.near = 0.12;
+  camera.far = 140;
   camera.updateProjectionMatrix();
   const shadowsOn = tier !== 'low';
   renderer.shadowMap.enabled = shadowsOn;
@@ -97,12 +107,30 @@ scene.add(camera);
 
 const ambient = new THREE.AmbientLight(0x1f302e, 0.25);
 scene.add(ambient);
-const hemi = new THREE.HemisphereLight(0x52736e, 0x101310, 0.44);
+const hemi = new THREE.HemisphereLight(
+  FLOOR_VISUAL_PRESETS[0].hemiSky,
+  FLOOR_VISUAL_PRESETS[0].hemiGround,
+  FLOOR_VISUAL_PRESETS[0].hemiIntensity
+);
 scene.add(hemi);
-const moonDir = new THREE.DirectionalLight(0x9bc4be, 0.28);
+const moonDir = new THREE.DirectionalLight(
+  FLOOR_VISUAL_PRESETS[0].accentColor,
+  FLOOR_VISUAL_PRESETS[0].accentIntensity
+);
 moonDir.position.set(-14, 26, -16);
 scene.add(moonDir);
 const ghostFog = scene.fog as THREE.FogExp2;
+ghostFog.color.setHex(FLOOR_VISUAL_PRESETS[0].fogColor);
+ghostFog.density = FLOOR_VISUAL_PRESETS[0].fogDensity;
+
+const floorLightingRig: FloorLightingRig = {
+  renderer,
+  fog: ghostFog,
+  hemiLight: hemi,
+  accentLight: moonDir,
+  quality: gfxTier,
+};
+const floorTransitionState = createFloorTransitionState(0);
 
 const arena = buildArena(scene);
 
@@ -574,7 +602,7 @@ const playerGlow = new THREE.PointLight(0x9ec4be, 3.2, 5.2, 1.9);
 scene.add(playerGlow);
 
 // First-person flashlight parented directly to the camera so it aims naturally with your gaze
-const flashlight = new THREE.SpotLight(0xfff0d8, 165, 30, Math.PI / 4.6, 0.72, 1.3);
+const flashlight = new THREE.SpotLight(0xfff1d8, isCoarsePointer() ? 2.6 : 3.2, 24, 0.58, 0.65, 1.6);
 flashlight.castShadow = false;
 flashlight.position.set(0.18, -0.14, -0.12);
 flashlight.target.position.set(0, -0.05, -10);
@@ -731,13 +759,13 @@ const bloodPoolMat = new THREE.MeshStandardMaterial({
   bumpMap: bloodPoolPBR.bumpMap,
   bumpScale: 0.045,
   color: 0xffffff,
-  roughness: 0.24,
-  metalness: 0.08,
+  roughness: 0.18,
+  metalness: 0.05,
   transparent: true,
   opacity: 0.96,
   polygonOffset: true,
-  polygonOffsetFactor: -1,
-  polygonOffsetUnits: -1,
+  polygonOffsetFactor: -2,
+  polygonOffsetUnits: -2,
 });
 const bloodPoolGeo = new THREE.CircleGeometry(1, 24);
 type RemainsEntry = { group: THREE.Group; rig: CharacterRig; pool: THREE.Mesh; diedAt: number; targetRadius: number };
@@ -2917,7 +2945,10 @@ function animate(now: number): void {
       activeSpot.insideZ
     );
     camera.rotation.set(THREE.MathUtils.clamp(viewerPitch, -0.28, 0.28), viewYaw, 0, 'YXZ');
-    flashlight.intensity = 10;
+    floorLightingRig.quality = gfxTier;
+    updateFloorLightingTransition(floorLightingRig, floorTransitionState, camera.position.y, dt);
+    flashlight.intensity = 1.2;
+    flashlight.castShadow = false;
     playerGlow.intensity = 0.8;
   } else if (online && me?.status === 'DEAD' && deathAnchor) {
     // Grounded death-spot spectate view hovering just above victim's fallen body (mouse-look free!)
@@ -2926,15 +2957,12 @@ function animate(now: number): void {
     const backZ = Math.cos(deathAnchor.yaw) * 0.45;
     camera.position.set(deathAnchor.x + backX, deathAnchor.floorY + 1.15, deathAnchor.z + backZ);
     camera.rotation.set(THREE.MathUtils.clamp(viewerPitch, -1.25, 1.25), viewerYaw, 0, 'YXZ');
+    floorLightingRig.quality = gfxTier;
+    updateFloorLightingTransition(floorLightingRig, floorTransitionState, camera.position.y, dt);
     flashlight.intensity = 0;
+    flashlight.castShadow = false;
     ambient.color.setHex(0x3a2428);
     ambient.intensity = 0.48;
-    hemi.color.setHex(0x886268);
-    hemi.groundColor.setHex(0x1a080c);
-    hemi.intensity = 0.6;
-    ghostFog.color.setHex(0x14080a);
-    ghostFog.density = 0.032;
-    renderer.toneMappingExposure = 1.12;
     playerGlow.color.setHex(0xef9a9a);
     playerGlow.position.set(deathAnchor.x, deathAnchor.floorY + 1.4, deathAnchor.z);
     playerGlow.intensity = 6.5;
@@ -2956,43 +2984,35 @@ function animate(now: number): void {
     camera.position.set(viewerX, viewerY + eyeH + bob, viewerZ);
     camera.rotation.set(effectivePitch, viewerYaw, 0, 'YXZ');
 
+    // Sync 5-floor atmospheric preset transitions from active camera Y (including Anti-Gravity hover)
+    floorLightingRig.quality = gfxTier;
+    const activePreset = updateFloorLightingTransition(floorLightingRig, floorTransitionState, camera.position.y, dt);
+
     if (role === 'survivor') {
-      // Floor-specific atmospheric fog & lighting — gently lifted on mobile OLED/LCD screens
       const mobileLight = isCoarsePointer();
-      const fl = getFloorFromY(viewerY);
-      const flAmbient = [0x1f302e, 0x362a1d, 0x2c2822, 0x1d3330, 0x242926][fl];
-      const flHemi = [0x52736e, 0x7c6449, 0x6a6152, 0x4b746f, 0x5c6662][fl];
-      const flFog = [0x0a1312, 0x12110c, 0x11100d, 0x091615, 0x101312][fl];
-      const flFogDens = [0.046, 0.041, 0.043, 0.047, 0.05][fl];
+      ambient.color.setHex(activePreset.hemiSky);
+      ambient.intensity = mobileLight ? 0.34 : 0.24;
 
-      ambient.color.setHex(flAmbient);
-      ambient.intensity = mobileLight ? 0.42 : 0.29;
-      hemi.color.setHex(flHemi);
-      hemi.groundColor.setHex(mobileLight ? 0x181d18 : 0x101310);
-      hemi.intensity = mobileLight ? 0.62 : 0.48;
-      ghostFog.color.setHex(flFog);
-      ghostFog.density = mobileLight ? flFogDens * 0.85 : flFogDens;
-      renderer.toneMappingExposure = mobileLight ? 1.16 : 1.06;
-
-      flashlight.distance = mobileLight ? 36 : 30;
-      flashlight.decay = mobileLight ? 1.18 : 1.3;
-      flashlight.intensity = flashlightEnabled ? (mobileLight ? 195 : 165) + Math.sin(now * 0.031) * 12 : 0;
+      flashlight.color.setHex(0xfff1d8);
+      flashlight.distance = 24;
+      flashlight.angle = 0.58;
+      flashlight.penumbra = 0.65;
+      flashlight.decay = 1.6;
+      const baseBeam = mobileLight ? 2.6 : 3.2;
+      flashlight.intensity = flashlightEnabled ? baseBeam + Math.sin(now * 0.031) * 0.14 : 0;
       flashlight.castShadow = flashlightEnabled && gfxTier !== 'low';
-      playerGlow.color.setHex(mobileLight ? 0xb4dad4 : 0x9ec4be);
+      playerGlow.color.setHex(activePreset.accentColor);
       playerGlow.position.set(viewerX, viewerY + 1.45, viewerZ);
-      playerGlow.intensity = flashlightEnabled ? (mobileLight ? 4.4 : 3.2) : (mobileLight ? 1.25 : 0.7);
-      playerGlow.distance = mobileLight ? 6.8 : 5.2;
+      playerGlow.intensity = flashlightEnabled ? (mobileLight ? 3.8 : 2.8) : (mobileLight ? 1.15 : 0.65);
+      playerGlow.distance = mobileLight ? 6.4 : 5.0;
       playerGlow.decay = mobileLight ? 1.7 : 1.9;
     } else {
-      // Crisp eerie hunter night-vision for Ghost so every room, door & stair is clearly visible!
+      // Crisp eerie hunter night-vision for Ghost (keeps floor transition tint while staying clearly readable!)
       ambient.color.setHex(0x7c8a96);
       ambient.intensity = isWallPhasing ? 1.55 : 1.2;
-      hemi.color.setHex(0xb8c8d4);
-      hemi.groundColor.setHex(0x3a2a30);
-      hemi.intensity = 1.4;
-      ghostFog.color.setHex(isFrozen ? 0x0d1f2d : isWallPhasing ? 0x1a1228 : 0x14171c);
-      ghostFog.density = 0.017;
-      renderer.toneMappingExposure = 1.3;
+      hemi.intensity = Math.max(hemi.intensity, 1.25);
+      ghostFog.density = Math.min(ghostFog.density, 0.02);
+      renderer.toneMappingExposure = Math.max(renderer.toneMappingExposure, 1.26 + getQualityExposureOffset(gfxTier));
 
       flashlight.intensity = 0;
       flashlight.castShadow = false;

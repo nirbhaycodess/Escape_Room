@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FLOOR_VISUAL_PRESETS } from './lighting';
 import {
   ANTIGRAV_AURA_RADIUS,
   BUILDING_HALF_D,
@@ -1108,7 +1109,7 @@ function buildHidingSpotVisual(
 }
 
 export function buildArena(scene: THREE.Scene): ArenaHandles {
-  // ---- SHARED PBR TEXTURES (reused across Floors 0â€“4 to keep draw calls & VRAM low!) ----
+  // ---- SHARED PBR TEXTURES (reused across Floors 0–4 to keep draw calls & VRAM low!) ----
   const wallPBR = createTealPlasterWainscotPBR();
   const woodFloorPBR = createDustyWoodFloorPBR();
   const parquetFloorPBR = createWarmParquetPBR();
@@ -1120,13 +1121,14 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
   const labPBR = createLabConcretePBR();
   const cobwebTex = createCobwebTexture();
 
-  // Floor-specific wall materials reusing the SAME wallPBR CanvasTexture triplet!
+  // Floor-specific wall materials reusing the SAME wallPBR CanvasTexture triplet,
+  // with roughness driven by FLOOR_VISUAL_PRESETS!
   const floorWallMats = [
-    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.055, color: 0xd0deda, roughness: 0.92, metalness: 0.03 }), // F0: dim cellar/lobby
-    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.05, color: 0xe6cda6, roughness: 0.88, metalness: 0.03 }),  // F1: warm-amber dining/kitchen
-    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.055, color: 0xcdc0aa, roughness: 0.91, metalness: 0.03 }), // F2: dusty library/guest
-    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.05, color: 0xaac9c2, roughness: 0.89, metalness: 0.04 }),  // F3: cold slate asylum ward
-    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.06, color: 0xa4a99d, roughness: 0.94, metalness: 0.03 }),  // F4: raftered attic/loft
+    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.055, color: 0xd0deda, roughness: FLOOR_VISUAL_PRESETS[0].wallRoughness, metalness: 0.03 }), // F0: dim cellar/lobby
+    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.05, color: 0xe6cda6, roughness: FLOOR_VISUAL_PRESETS[1].wallRoughness, metalness: 0.03 }),  // F1: warm-amber dining/kitchen
+    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.055, color: 0xcdc0aa, roughness: FLOOR_VISUAL_PRESETS[2].wallRoughness, metalness: 0.03 }), // F2: dusty library/guest
+    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.05, color: 0xaac9c2, roughness: FLOOR_VISUAL_PRESETS[3].wallRoughness, metalness: 0.04 }),  // F3: cold slate asylum ward
+    new THREE.MeshStandardMaterial({ map: wallPBR.map, roughnessMap: wallPBR.roughnessMap, bumpMap: wallPBR.bumpMap, bumpScale: 0.06, color: 0xa4a99d, roughness: FLOOR_VISUAL_PRESETS[4].wallRoughness, metalness: 0.03 }),  // F4: raftered attic/loft
   ];
   const plasterMat = floorWallMats[0];
   const tileFloorMat = new THREE.MeshStandardMaterial({
@@ -1134,7 +1136,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     roughnessMap: tilePBR.roughnessMap,
     bumpMap: tilePBR.bumpMap,
     bumpScale: 0.04,
-    roughness: 0.84,
+    roughness: FLOOR_VISUAL_PRESETS[0].floorRoughness,
     metalness: 0.04,
   });
   const parquetFloorMat = new THREE.MeshStandardMaterial({
@@ -1142,7 +1144,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     roughnessMap: parquetFloorPBR.roughnessMap,
     bumpMap: parquetFloorPBR.bumpMap,
     bumpScale: 0.045,
-    roughness: 0.78,
+    roughness: FLOOR_VISUAL_PRESETS[1].floorRoughness,
     metalness: 0.04,
   });
   const woodFloorMat = new THREE.MeshStandardMaterial({
@@ -1150,7 +1152,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     roughnessMap: woodFloorPBR.roughnessMap,
     bumpMap: woodFloorPBR.bumpMap,
     bumpScale: 0.04,
-    roughness: 0.88,
+    roughness: FLOOR_VISUAL_PRESETS[2].floorRoughness,
     metalness: 0.04,
   });
   const stairWoodMat = new THREE.MeshStandardMaterial({
@@ -1158,7 +1160,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     roughnessMap: stairWoodPBR.roughnessMap,
     bumpMap: stairWoodPBR.bumpMap,
     bumpScale: 0.055,
-    roughness: 0.82,
+    roughness: FLOOR_VISUAL_PRESETS[4].floorRoughness,
     metalness: 0.04,
   });
   const labFloorMat = new THREE.MeshStandardMaterial({
@@ -1166,7 +1168,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     roughnessMap: labPBR.roughnessMap,
     bumpMap: labPBR.bumpMap,
     bumpScale: 0.045,
-    roughness: 0.9,
+    roughness: FLOOR_VISUAL_PRESETS[3].floorRoughness,
     metalness: 0.05,
   });
   const tealDoorMat = new THREE.MeshStandardMaterial({
@@ -1174,7 +1176,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     roughnessMap: tealDoorPBR.roughnessMap,
     bumpMap: tealDoorPBR.bumpMap,
     bumpScale: 0.05,
-    roughness: 0.82,
+    roughness: FLOOR_VISUAL_PRESETS[0].trimRoughness,
     metalness: 0.06,
   });
   const darkWoodMat = new THREE.MeshStandardMaterial({
@@ -1182,7 +1184,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     roughnessMap: darkWoodPBR.roughnessMap,
     bumpMap: darkWoodPBR.bumpMap,
     bumpScale: 0.045,
-    roughness: 0.88,
+    roughness: FLOOR_VISUAL_PRESETS[2].trimRoughness,
     metalness: 0.05,
   });
   const ironMat = new THREE.MeshStandardMaterial({
@@ -1620,7 +1622,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     crateBatch.add(x, floor * 4.0 + size * 0.5, z, size, size, size, 0, rotY, 0);
   };
 
-  // Floor 0: Dim Lobby/Cellar Entry â€” flickering warm-amber foyer sconces framing stairs
+  // Floor 0: Dim Lobby/Cellar Entry - flickering warm-amber foyer sconces framing stairs
   const sconceMats: THREE.MeshBasicMaterial[] = [];
   for (const [sx, sz] of [[-4.8, 12.6], [4.8, 12.6], [-4.8, 6.2], [4.8, 6.2]]) {
     ironBatch.add(sx, 2.25, sz, 0.16, 0.36, 0.16);
@@ -1644,12 +1646,12 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     mult: 0.72,
   });
 
-  // Floor 1: Warm-Amber Dining/Kitchen Wing â€” dining table & pantry shelving silhouettes
+  // Floor 1: Warm-Amber Dining/Kitchen Wing - dining table & pantry shelving silhouettes
   addBrokenTable(-10.8, 1, 10.6, 0, 0);
   addBookshelf(-13.8, 1, 12.8, Math.PI / 2);
   addBookshelf(13.8, 1, -11.4, -Math.PI / 2);
 
-  // Floor 2: Dusty Library/Guest Wing â€” bookshelf bays & draped balcony curtains
+  // Floor 2: Dusty Library/Guest Wing - bookshelf bays & draped balcony curtains
   addBookshelf(-5.4, 2, -15.1, 0);
   addBookshelf(5.4, 2, -15.1, 0);
   addBookshelf(-6.8, 2, 12.2, Math.PI / 2);
@@ -1663,7 +1665,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     }
   }
 
-  // Floor 3: Cold Greenish-Slate Asylum Ward â€” tiled corridor pillars & locker alcoves
+  // Floor 3: Cold Greenish-Slate Asylum Ward - tiled corridor pillars & locker alcoves
   for (const px of [-6.75, 6.75]) {
     for (const pz of [-5.8, 1.8, 11.4]) {
       pillarBatch.add(px, 13.85, pz, 0.56, 3.7, 0.56);
@@ -1671,7 +1673,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     }
   }
 
-  // Floor 4: Raftered Attic/Loft â€” angled rafters & exposed cross-bracing overhead
+  // Floor 4: Raftered Attic/Loft - angled rafters & exposed cross-bracing overhead
   for (let rx = -16.5; rx <= 16.5; rx += 5.5) {
     woodTrimBatch.add(rx, 19.35, 0, 0.24, 0.28, BUILDING_HALF_D * 2 - 1.2);
     woodTrimBatch.add(rx, 18.65, -9.2, 0.18, 0.22, 12.5, 0.22, 0, 0);
