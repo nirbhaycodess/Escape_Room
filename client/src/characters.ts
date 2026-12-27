@@ -67,6 +67,8 @@ export interface AnimationOptions {
   frozen?: boolean;
   dead?: boolean;
   isLocal?: boolean;
+  attacking?: boolean;
+  casting?: boolean;
 }
 
 export interface CharacterRig {
@@ -790,7 +792,42 @@ function createCharacterAccent(group: THREE.Group, colorHex: number, radius: num
   };
 }
 
-// ---------- THE PALE NUN GHOST RIG (Upgraded 512px PBR + Lathe + Rippling Veil + Fresnel + Smoke!) ----------
+// ---------- SHARED DRACO/GLTF LOADER & ANISOTROPY CAP ----------
+
+let characterAnisotropyCap = 2;
+export function setCharacterAnisotropyTier(tier: 'low' | 'med' | 'high'): void {
+  characterAnisotropyCap = tier === 'low' ? 1 : tier === 'med' ? 2 : 4;
+}
+
+const sharedDracoLoader = new DRACOLoader();
+sharedDracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
+const sharedGltfLoader = new GLTFLoader();
+sharedGltfLoader.setDRACOLoader(sharedDracoLoader);
+
+const HEAD_UPPER_RE = /head|hair|face|eye|brow|mouth|band|forehead|mask|neck|hat|cap|hood|veil|wimple/i;
+
+function pickClip(clips: THREE.AnimationClip[], pattern: RegExp): THREE.AnimationClip | null {
+  return clips.find((c) => pattern.test(c.name)) ?? null;
+}
+
+let nunGhostAssetPromise: Promise<GLTF | null> | null = null;
+function getNunGhostAsset(): Promise<GLTF | null> {
+  if (nunGhostAssetPromise) return nunGhostAssetPromise;
+  nunGhostAssetPromise = new Promise<GLTF | null>((resolve) => {
+    sharedGltfLoader.load(
+      '/models/nun_ghost.glb',
+      (gltf) => resolve(gltf),
+      undefined,
+      () => resolve(null)
+    );
+  });
+  return nunGhostAssetPromise;
+}
+
+// Warm the sole Ghost GLB once on module load
+void getNunGhostAsset();
+
+// ---------- THE PALE NUN GHOST RIG (GLB /models/nun_ghost.glb + Procedural Fallback + Smoke + Terror Aura!) ----------
 
 export function createNunGhostRig(): CharacterRig {
   const group = new THREE.Group();
@@ -981,68 +1018,264 @@ export function createNunGhostRig(): CharacterRig {
   const smoke = createSmokeTrail(0x2d3336);
   group.add(smoke.points);
 
-  const aura = new THREE.Mesh(
-    new THREE.RingGeometry(0.68, 0.86, 24),
-    new THREE.MeshBasicMaterial({
-      color: 0x991b1b,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.4,
-    })
-  );
+  const auraMat = new THREE.MeshBasicMaterial({
+    color: 0x991b1b,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.4,
+  });
+  const aura = new THREE.Mesh(new THREE.RingGeometry(0.68, 0.86, 24), auraMat);
   aura.rotation.x = -Math.PI / 2;
   aura.position.y = 0.03;
   group.add(aura);
 
   applyShadows(bodyPivot);
 
+  // ---- Optional GLB Upgrade (`/models/nun_ghost.glb`, cached & cloned via SkeletonUtils) ----
+  let disposed = false;
+  let usingGlb = false;
+  let glbRoot: THREE.Object3D | null = null;
+  let mixer: THREE.AnimationMixer | null = null;
+  let activeAction: THREE.AnimationAction | null = null;
+  let activeState: 'idle' | 'move' | 'attack' | 'cast' | null = null;
+  const actions: Partial<Record<'idle' | 'move' | 'attack' | 'cast', THREE.AnimationAction>> = {};
+  const glbMaterials: THREE.Material[] = [];
+  const headMeshes: THREE.Mesh[] = [];
+  let lastAnimTime = -1;
+
+  const fadeToGhostState = (next: 'idle' | 'move' | 'attack' | 'cast', timeScale = 1.0) => {
+    const nextAction =
+      actions[next] ??
+      (next === 'attack' || next === 'cast' ? actions.move : undefined) ??
+      actions.idle;
+    if (!nextAction) return;
+    nextAction.timeScale = timeScale;
+    if (activeState === next && activeAction === nextAction) return;
+    nextAction.setLoop(next === 'attack' ? THREE.LoopOnce : THREE.LoopRepeat, next === 'attack' ? 1 : Infinity);
+    nextAction.clampWhenFinished = next === 'attack';
+    nextAction.reset().play();
+    if (activeAction && activeAction !== nextAction) {
+      activeAction.crossFadeTo(nextAction, 0.16, true);
+    }
+    activeAction = nextAction;
+    activeState = next;
+  };
+
+  void getNunGhostAsset().then((gltf) => {
+    if (!gltf || disposed) return;
+    const cloned = SkeletonUtils.clone(gltf.scene);
+
+    // Normalize standing height to ~1.82m, centered on X/Z with feet grounded at y = 0
+    const box = new THREE.Box3().setFromObject(cloned);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+    const scale = size.y > 0.05 ? 1.82 / size.y : 1;
+    const wrapper = new THREE.Group();
+    cloned.scale.setScalar(scale);
+    cloned.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+    wrapper.add(cloned);
+
+    cloned.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.userData.isSharedAsset = true;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      if (HEAD_UPPER_RE.test(mesh.name || '') || HEAD_UPPER_RE.test(node.parent?.name || '')) {
+        mesh.userData.isHeadOrUpper = true;
+        headMeshes.push(mesh);
+      }
+      const srcMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const clonedMats = srcMats.map((m) => {
+        const cm = m.clone() as THREE.MeshStandardMaterial;
+        if (cm.map) {
+          cm.map.colorSpace = THREE.SRGBColorSpace;
+          cm.map.anisotropy = characterAnisotropyCap;
+        }
+        if (cm.emissiveMap) {
+          cm.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+          cm.emissiveMap.anisotropy = characterAnisotropyCap;
+        }
+        for (const lin of [cm.roughnessMap, cm.metalnessMap, cm.normalMap]) {
+          if (lin) {
+            lin.colorSpace = THREE.NoColorSpace;
+            lin.anisotropy = characterAnisotropyCap;
+          }
+        }
+        glbMaterials.push(cm);
+        return cm;
+      });
+      mesh.material = Array.isArray(mesh.material) ? clonedMats : clonedMats[0];
+    });
+
+    while (bodyPivot.children.length > 0) bodyPivot.remove(bodyPivot.children[0]);
+    bodyPivot.add(wrapper);
+    glbRoot = wrapper;
+    usingGlb = true;
+
+    if (gltf.animations && gltf.animations.length > 0) {
+      mixer = new THREE.AnimationMixer(wrapper);
+      const idleClip = pickClip(gltf.animations, /idle|hover|float|stand/i) ?? gltf.animations[0];
+      const moveClip = pickClip(gltf.animations, /walk|run|glide|move|sprint/i);
+      const attackClip = pickClip(gltf.animations, /attack|slash|strike|swing|hit/i);
+      const castClip = pickClip(gltf.animations, /cast|spell|hypno|teleport/i);
+      if (idleClip) actions.idle = mixer.clipAction(idleClip);
+      if (moveClip) actions.move = mixer.clipAction(moveClip);
+      if (attackClip) actions.attack = mixer.clipAction(attackClip);
+      if (castClip) actions.cast = mixer.clipAction(castClip);
+      fadeToGhostState('idle', 1.0);
+    }
+  });
+
   return {
     group,
     updateAnimation(speed, timeSec, optsOrTarget, flashlightHit) {
-      // Gliding float + subtle breathing chest motion
-      const breath = Math.sin(timeSec * 1.9) * 0.016;
-      bodyPivot.position.y = 0.1 + Math.sin(timeSec * 2.4) * 0.08;
-      bodyPivot.scale.set(1 + breath * 0.5, 1 + breath, 1 + breath * 0.5);
+      const opts = optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) ? optsOrTarget : null;
+      const isFlashHit = opts ? Boolean(opts.flashlightHit) : Boolean(flashlightHit);
+      const isFrozen = Boolean(opts?.frozen);
+      const isAttacking = Boolean(opts?.attacking);
+      const isCasting = Boolean(opts?.casting);
+      const isLocal = Boolean(opts?.isLocal);
+      const dt = lastAnimTime < 0 ? 0.016 : Math.min(0.1, Math.max(0, timeSec - lastAnimTime));
+      lastAnimTime = timeSec;
 
-      // Erratic uncanny neck twitch
-      // Uncanny neck twitch (respects player.yaw — no world lookAt override)
-      const burst = Math.sin(timeSec * 13.7) > 0.965 ? Math.sin(timeSec * 97.0) * 0.24 : 0;
-      headPivot.rotation.y = Math.sin(timeSec * 0.65) * 0.05;
-      headPivot.rotation.z = Math.sin(timeSec * 1.4) * 0.11 + burst;
-      headPivot.rotation.x = Math.sin(timeSec * 0.9) * 0.05;
-      crossPivot.rotation.z = Math.sin(timeSec * 2.2) * 0.09 + burst * 0.4;
-
-      const isFlashHit =
-        optsOrTarget && !(optsOrTarget instanceof THREE.Vector3)
-          ? Boolean(optsOrTarget.flashlightHit)
-          : Boolean(flashlightHit);
-
-      // Flashlight catchlight flare & crimson distortion jitter!
-      if (isFlashHit) {
-        eyeGlowMat.color.setHex(0xffffff);
-        for (const e of eyes) e.scale.setScalar(1.45);
-        rimMat.uniforms.uColor.value.setHex(0xdc2626);
-        rimMat.uniforms.uIntensity.value = 1.45;
-        headPivot.position.x = Math.sin(timeSec * 72.0) * 0.025;
-      } else {
-        eyeGlowMat.color.setHex(0xfacc15);
-        for (const e of eyes) e.scale.setScalar(1.0);
-        rimMat.uniforms.uColor.value.setHex(0x90b4d0);
-        rimMat.uniforms.uIntensity.value = 0.62;
-        headPivot.position.x = 0;
+      for (const hm of headMeshes) {
+        hm.visible = !isLocal;
       }
 
-      const reach = speed > 0.2 ? -0.58 + Math.sin(timeSec * 6.5) * 0.16 : -0.2 + Math.sin(timeSec * 1.8) * 0.06;
-      leftArmPivot.rotation.x = reach;
-      rightArmPivot.rotation.x = reach + Math.sin(timeSec * 2.4) * 0.05;
+      if (usingGlb) {
+        if (mixer) {
+          if (isAttacking) fadeToGhostState('attack', 1.15);
+          else if (isCasting) fadeToGhostState('cast', 1.0);
+          else if (!isFrozen && speed >= 0.15) fadeToGhostState('move', Math.max(0.85, Math.min(1.65, speed / 5.5)));
+          else fadeToGhostState('idle', 1.0);
+          if (!isFrozen) mixer.update(dt);
+        }
 
-      rippleSkirt(skirt, timeSec, speed);
-      rippleSkirt(rimRobe, timeSec, speed);
-      rippleSkirt(veilSkirt, timeSec * 1.2, speed);
-      smoke.update(timeSec, speed);
+        const breath = Math.sin(timeSec * 1.9) * 0.018;
+        const burst = !isFrozen && Math.sin(timeSec * 13.7) > 0.965 ? Math.sin(timeSec * 97.0) * 0.12 : 0;
 
-      const pulse = 1 + Math.sin(timeSec * 4.0) * 0.1;
+        if (isFrozen) {
+          bodyPivot.position.y = 0.04;
+          bodyPivot.rotation.set(0, 0, 0);
+          bodyPivot.scale.set(1, 1, 1);
+          auraMat.color.setHex(0x38bdf8);
+          auraMat.opacity = 0.55;
+        } else if (isAttacking) {
+          // Aggressive forward lunge & slash twist synced with first-person scythe swing
+          bodyPivot.position.y = 0.12 + Math.sin(timeSec * 22) * 0.03;
+          bodyPivot.rotation.set(0.28, Math.sin(timeSec * 28) * 0.24, Math.sin(timeSec * 18) * 0.08);
+          bodyPivot.scale.set(1.03, 1.02, 1.03);
+          auraMat.color.setHex(0xf43f5e);
+          auraMat.opacity = 0.68;
+        } else if (isCasting) {
+          // Eerie levitating swell during Teleport / Hypnotize cast
+          bodyPivot.position.y = 0.18 + Math.sin(timeSec * 5.0) * 0.07;
+          bodyPivot.rotation.set(-0.08, Math.sin(timeSec * 6.0) * 0.08, burst * 0.4);
+          bodyPivot.scale.set(1 + breath, 1 + breath * 1.4, 1 + breath);
+          auraMat.color.setHex(0xa855f7);
+          auraMat.opacity = 0.66;
+        } else if (speed >= 0.15) {
+          // Predatory 1.5x speed gliding hunt lean + undulating sway
+          const freq = 5.4 + Math.min(5.0, speed * 0.55);
+          bodyPivot.position.y = 0.09 + Math.abs(Math.sin(timeSec * freq)) * 0.055;
+          bodyPivot.rotation.set(
+            Math.min(0.26, 0.08 + speed * 0.024),
+            Math.cos(timeSec * freq) * 0.05,
+            Math.sin(timeSec * freq) * 0.045 + burst * 0.5
+          );
+          bodyPivot.scale.set(1 + breath * 0.5, 1 + breath, 1 + breath * 0.5);
+          auraMat.color.setHex(isFlashHit ? 0xdc2626 : 0x991b1b);
+          auraMat.opacity = isFlashHit ? 0.62 : 0.42;
+        } else {
+          // Idle uncanny hover & breathing with erratic micro-twitch
+          bodyPivot.position.y = 0.08 + Math.sin(timeSec * 2.1) * 0.065;
+          bodyPivot.rotation.set(
+            Math.sin(timeSec * 0.9) * 0.03,
+            Math.sin(timeSec * 0.65) * 0.05,
+            Math.sin(timeSec * 1.35) * 0.04 + burst
+          );
+          bodyPivot.scale.set(1 + breath * 0.5, 1 + breath, 1 + breath * 0.5);
+          auraMat.color.setHex(isFlashHit ? 0xdc2626 : 0x991b1b);
+          auraMat.opacity = isFlashHit ? 0.62 : 0.38;
+        }
+
+        // Subtle flashlight hit shudder + icy tint when frozen
+        if (isFlashHit && !isFrozen) {
+          bodyPivot.position.x = Math.sin(timeSec * 72.0) * 0.022;
+        } else {
+          bodyPivot.position.x = 0;
+        }
+        for (const m of glbMaterials) {
+          const sm = m as THREE.MeshStandardMaterial;
+          if (isFrozen) {
+            sm.emissive?.setHex(0x0c4a6e);
+            sm.emissiveIntensity = 0.55;
+          } else if (isCasting) {
+            sm.emissive?.setHex(0x3b0764);
+            sm.emissiveIntensity = 0.32;
+          } else if (isFlashHit) {
+            sm.emissive?.setHex(0x450a0a);
+            sm.emissiveIntensity = 0.25;
+          } else {
+            sm.emissive?.setHex(0x000000);
+            sm.emissiveIntensity = 0;
+          }
+        }
+      } else {
+        // Procedural Pale Nun fallback while GLB streams in
+        const breath = Math.sin(timeSec * 1.9) * 0.016;
+        bodyPivot.position.y = 0.1 + Math.sin(timeSec * 2.4) * 0.08;
+        bodyPivot.scale.set(1 + breath * 0.5, 1 + breath, 1 + breath * 0.5);
+
+        const burst = Math.sin(timeSec * 13.7) > 0.965 ? Math.sin(timeSec * 97.0) * 0.24 : 0;
+        headPivot.rotation.y = Math.sin(timeSec * 0.65) * 0.05;
+        headPivot.rotation.z = Math.sin(timeSec * 1.4) * 0.11 + burst;
+        headPivot.rotation.x = Math.sin(timeSec * 0.9) * 0.05;
+        crossPivot.rotation.z = Math.sin(timeSec * 2.2) * 0.09 + burst * 0.4;
+
+        if (isFlashHit) {
+          eyeGlowMat.color.setHex(0xffffff);
+          for (const e of eyes) e.scale.setScalar(1.45);
+          rimMat.uniforms.uColor.value.setHex(0xdc2626);
+          rimMat.uniforms.uIntensity.value = 1.45;
+          headPivot.position.x = Math.sin(timeSec * 72.0) * 0.025;
+        } else {
+          eyeGlowMat.color.setHex(0xfacc15);
+          for (const e of eyes) e.scale.setScalar(1.0);
+          rimMat.uniforms.uColor.value.setHex(0x90b4d0);
+          rimMat.uniforms.uIntensity.value = 0.62;
+          headPivot.position.x = 0;
+        }
+
+        const reach = speed > 0.2 ? -0.58 + Math.sin(timeSec * 6.5) * 0.16 : -0.2 + Math.sin(timeSec * 1.8) * 0.06;
+        leftArmPivot.rotation.x = reach;
+        rightArmPivot.rotation.x = reach + Math.sin(timeSec * 2.4) * 0.05;
+
+        rippleSkirt(skirt, timeSec, speed);
+        rippleSkirt(rimRobe, timeSec, speed);
+        rippleSkirt(veilSkirt, timeSec * 1.2, speed);
+      }
+
+      smoke.update(timeSec, isFrozen ? 0 : speed);
+      const pulse = 1 + Math.sin(timeSec * (isCasting ? 9.0 : 4.0)) * (isCasting ? 0.18 : 0.1);
       aura.scale.set(pulse, pulse, 1);
+    },
+    dispose() {
+      disposed = true;
+      if (mixer) {
+        mixer.stopAllAction();
+        if (glbRoot) mixer.uncacheRoot(glbRoot);
+        mixer = null;
+      }
+      for (const m of glbMaterials) m.dispose();
+      glbMaterials.length = 0;
+      smoke.points.geometry.dispose();
+      (smoke.points.material as THREE.Material).dispose();
+      aura.geometry.dispose();
+      auraMat.dispose();
     },
   };
 }
@@ -1920,21 +2153,11 @@ function createHeadbandPlateTexture(): THREE.CanvasTexture {
  * re-fetching or duplicating GPU textures. Falls back silently to procedural Veil Shinobi
  * while streaming in or if loading fails.
  */
-let characterAnisotropyCap = 2;
-export function setCharacterAnisotropyTier(tier: 'low' | 'med' | 'high'): void {
-  characterAnisotropyCap = tier === 'low' ? 1 : tier === 'med' ? 2 : 4;
-}
-
-const survivorDracoLoader = new DRACOLoader();
-survivorDracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
-const survivorGltfLoader = new GLTFLoader();
-survivorGltfLoader.setDRACOLoader(survivorDracoLoader);
-
 let survivorAssetPromise: Promise<GLTF | null> | null = null;
 function getSurvivorCharacterAsset(): Promise<GLTF | null> {
   if (survivorAssetPromise) return survivorAssetPromise;
   survivorAssetPromise = new Promise<GLTF | null>((resolve) => {
-    survivorGltfLoader.load(
+    sharedGltfLoader.load(
       '/models/survivor_character.glb',
       (gltf) => resolve(gltf),
       undefined,
@@ -1946,12 +2169,6 @@ function getSurvivorCharacterAsset(): Promise<GLTF | null> {
 
 // Warm cache on module load so the 12MB GLB streams once in the background
 void getSurvivorCharacterAsset();
-
-const HEAD_UPPER_RE = /head|hair|face|eye|brow|mouth|band|forehead|mask|neck|hat|cap/i;
-
-function pickClip(clips: THREE.AnimationClip[], pattern: RegExp): THREE.AnimationClip | null {
-  return clips.find((c) => pattern.test(c.name)) ?? null;
-}
 
 /**
  * Veil (Invisibility) Survivor rig:
