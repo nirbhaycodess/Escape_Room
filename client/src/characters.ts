@@ -67,6 +67,8 @@ export interface AnimationOptions {
   frozen?: boolean;
   dead?: boolean;
   isLocal?: boolean;
+  attacking?: boolean;
+  casting?: boolean;
 }
 
 export interface CharacterRig {
@@ -357,235 +359,7 @@ function createWovenClothPBR(
   };
 }
 
-function createPaleNunFacePBR(): PBRMaps {
-  const size = 512;
-  const rng = mulberry32(1337);
-  const [ac, a] = makeCanvas(size);
-  const [bc, b] = makeCanvas(size);
-  const [rc, r] = makeCanvas(size);
-
-  // Porous death-pale grey-white base with subsurface teal-blue shadow rim
-  const base = a.createRadialGradient(256, 236, 36, 256, 256, 270);
-  base.addColorStop(0, '#eef2f3');
-  base.addColorStop(0.55, '#c2cacd');
-  base.addColorStop(0.86, '#626d72');
-  base.addColorStop(1, '#15191b');
-  a.fillStyle = base;
-  a.fillRect(0, 0, size, size);
-
-  b.fillStyle = '#808080';
-  b.fillRect(0, 0, size, size);
-  r.fillStyle = '#b8b8b8'; // ~0.72 skin roughness
-  r.fillRect(0, 0, size, size);
-
-  // Fine porous skin grain & blotches
-  for (let i = 0; i < 2400; i++) {
-    const x = rng() * size;
-    const y = rng() * size;
-    const rad = 0.8 + rng() * 2.4;
-    const dark = rng() > 0.45;
-    a.fillStyle = dark ? 'rgba(42, 48, 52, 0.08)' : 'rgba(250, 252, 255, 0.08)';
-    a.fillRect(x, y, rad, rad);
-    b.fillStyle = dark ? 'rgba(92,92,92,0.22)' : 'rgba(155,155,155,0.2)';
-    b.fillRect(x, y, rad, rad);
-  }
-
-  // Sunken cheekbone & temple hollows
-  for (const side of [-1, 1]) {
-    const cx = 256 + side * 134;
-    const cg = a.createRadialGradient(cx, 326, 14, cx, 326, 92);
-    cg.addColorStop(0, 'rgba(16, 20, 24, 0.78)');
-    cg.addColorStop(1, 'rgba(16, 20, 24, 0)');
-    a.fillStyle = cg;
-    a.fillRect(cx - 100, 224, 200, 204);
-  }
-
-  // Deep black capillary veins spreading from temples & under eyes
-  a.strokeStyle = 'rgba(28, 34, 46, 0.5)';
-  b.strokeStyle = '#505050';
-  for (let v = 0; v < 22; v++) {
-    let vx = v < 11 ? 65 + rng() * 115 : 332 + rng() * 115;
-    let vy = 150 + rng() * 180;
-    a.lineWidth = 0.9 + rng() * 1.4;
-    b.lineWidth = a.lineWidth;
-    a.beginPath(); b.beginPath();
-    a.moveTo(vx, vy); b.moveTo(vx, vy);
-    for (let s = 0; s < 6; s++) {
-      vx += (rng() - 0.5) * 32;
-      vy += (rng() - 0.2) * 30;
-      a.lineTo(vx, vy); b.lineTo(vx, vy);
-    }
-    a.stroke(); b.stroke();
-  }
-
-  // Deep hollow blackened eye sockets + glistening tear tracks (low roughness!)
-  for (const side of [-1, 1]) {
-    const ex = 256 + side * 82;
-    const ey = 208;
-    const sg = a.createRadialGradient(ex, ey, 16, ex, ey, 78);
-    sg.addColorStop(0, 'rgba(4,4,6,0.98)');
-    sg.addColorStop(0.55, 'rgba(10,12,15,0.9)');
-    sg.addColorStop(1, 'rgba(10,12,15,0)');
-    a.fillStyle = sg;
-    a.beginPath();
-    a.ellipse(ex, ey, 72, 58, side * 0.14, 0, Math.PI * 2);
-    a.fill();
-
-    // Wet dark glossy sclera sheen inside socket
-    r.fillStyle = '#303030';
-    r.beginPath();
-    r.ellipse(ex, ey, 36, 26, 0, 0, Math.PI * 2);
-    r.fill();
-
-    // Piercing amber-yellow demonic iris
-    const ig = a.createRadialGradient(ex, ey, 5, ex, ey, 26);
-    ig.addColorStop(0, '#fef08a');
-    ig.addColorStop(0.58, '#eab308');
-    ig.addColorStop(1, '#78350f');
-    a.fillStyle = ig;
-    a.beginPath();
-    a.arc(ex, ey, 23, 0, Math.PI * 2);
-    a.fill();
-
-    a.fillStyle = '#07070a';
-    a.beginPath();
-    a.arc(ex, ey, 7.2, 0, Math.PI * 2);
-    a.fill();
-  }
-
-  // Sculpted angry brow creases + nostrils
-  a.strokeStyle = 'rgba(16, 18, 22, 0.8)';
-  a.lineWidth = 8;
-  a.beginPath();
-  a.moveTo(208, 152); a.lineTo(246, 188);
-  a.moveTo(304, 152); a.lineTo(266, 188);
-  a.stroke();
-
-  b.fillStyle = '#222222';
-  a.beginPath();
-  a.ellipse(234, 276, 13, 9, -0.35, 0, Math.PI * 2);
-  a.ellipse(278, 276, 13, 9, 0.35, 0, Math.PI * 2);
-  a.fill();
-  a.fillStyle = '#090b0e';
-  a.beginPath();
-  a.ellipse(234, 276, 13, 9, -0.35, 0, Math.PI * 2);
-  a.ellipse(278, 276, 13, 9, 0.35, 0, Math.PI * 2);
-  a.fill();
-
-  // Wide screaming black-lipped mouth with glossy wet throat & yellowed fangs
-  a.fillStyle = '#080507';
-  a.beginPath();
-  a.ellipse(256, 386, 68, 84, 0, 0, Math.PI * 2);
-  a.fill();
-  a.strokeStyle = '#040305';
-  a.lineWidth = 22;
-  a.stroke();
-
-  r.fillStyle = '#242424'; // wet mouth gloss!
-  r.beginPath();
-  r.ellipse(256, 386, 66, 82, 0, 0, Math.PI * 2);
-  r.fill();
-
-  const tg = a.createRadialGradient(256, 408, 8, 256, 402, 56);
-  tg.addColorStop(0, '#991b1b');
-  tg.addColorStop(0.65, '#450a0a');
-  tg.addColorStop(1, '#080406');
-  a.fillStyle = tg;
-  a.beginPath();
-  a.ellipse(256, 406, 48, 52, 0, 0, Math.PI * 2);
-  a.fill();
-
-  a.fillStyle = '#d4aa46';
-  for (let i = -3; i <= 3; i++) {
-    const tx = 256 + i * 15;
-    a.beginPath();
-    a.moveTo(tx - 6.5, 320);
-    a.lineTo(tx + 6.5, 320);
-    a.lineTo(tx + (i % 2 === 0 ? 1 : -1), 350 + (Math.abs(i) === 2 ? 9 : 0));
-    a.closePath();
-    a.fill();
-    a.beginPath();
-    a.moveTo(tx - 5.2, 448);
-    a.lineTo(tx + 5.2, 448);
-    a.lineTo(tx, 424);
-    a.closePath();
-    a.fill();
-  }
-
-  // Deep branching porcelain cracks
-  a.strokeStyle = 'rgba(10, 12, 14, 0.9)';
-  b.strokeStyle = '#141414';
-  a.lineWidth = 3.2;
-  b.lineWidth = 4.6;
-  const cracks: Array<Array<[number, number]>> = [
-    [[292, 22], [280, 76], [268, 120], [256, 174]],
-    [[280, 76], [312, 108], [330, 140]],
-    [[192, 256], [172, 304], [184, 348]],
-    [[324, 248], [350, 298], [336, 342]],
-    [[236, 260], [216, 306]],
-    [[156, 132], [188, 174]],
-    [[364, 108], [334, 156]],
-  ];
-  for (const path of cracks) {
-    a.beginPath(); b.beginPath();
-    a.moveTo(path[0][0], path[0][1]);
-    b.moveTo(path[0][0], path[0][1]);
-    for (let i = 1; i < path.length; i++) {
-      a.lineTo(path[i][0], path[i][1]);
-      b.lineTo(path[i][0], path[i][1]);
-    }
-    a.stroke(); b.stroke();
-  }
-
-  return {
-    map: toTex(ac, true, false),
-    bumpMap: toTex(bc, false, false),
-    roughnessMap: toTex(rc, false, false),
-  };
-}
-
-// ---------- SHARED SCULPTED GEOMETRY, SHADERS & PARTICLES ----------
-
-/**
- * Custom Fresnel Rim-Glow ShaderMaterial that outlines the Ghost silhouette
- * in cold ash-blue or blood-crimson at grazing camera angles.
- */
-function createFresnelRimMaterial(hexColor: number, power = 2.6, baseIntensity = 0.65): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uColor: { value: new THREE.Color(hexColor) },
-      uPower: { value: power },
-      uIntensity: { value: baseIntensity },
-    },
-    vertexShader: `
-      varying vec3 vNormalView;
-      varying vec3 vViewPos;
-      void main() {
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        vViewPos = -mvPos.xyz;
-        vNormalView = normalize(normalMatrix * normal);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uColor;
-      uniform float uPower;
-      uniform float uIntensity;
-      varying vec3 vNormalView;
-      varying vec3 vViewPos;
-      void main() {
-        vec3 n = normalize(vNormalView);
-        vec3 v = normalize(vViewPos);
-        float rim = pow(1.0 - max(0.0, abs(dot(n, v))), uPower);
-        gl_FragColor = vec4(uColor * rim * uIntensity, rim * uIntensity);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.FrontSide,
-  });
-}
+// ---------- SHARED SCULPTED GEOMETRY & PARTICLES ----------
 
 /**
  * Sculpted LatheGeometry robe/skirt with organic vertical pleats & stored base positions
@@ -658,31 +432,6 @@ function rippleSkirt(skirt: RipplingSkirt, timeSec: number, speed: number): void
     arr[i3 + 2] = bz + Math.sin(ang) * wave;
   }
   attr.needsUpdate = true;
-}
-
-/**
- * Articulated monstrous hand with palm + 4 tapered curved claws + thumb!
- */
-function buildClawedHand(mat: THREE.Material, side: -1 | 1): THREE.Group {
-  const hand = new THREE.Group();
-  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.14, 0.055), mat);
-  palm.castShadow = true;
-  palm.receiveShadow = true;
-  hand.add(palm);
-
-  for (let f = 0; f < 4; f++) {
-    const fx = -0.042 + f * 0.028;
-    const claw = new THREE.Mesh(new THREE.ConeGeometry(0.013, 0.13, 5), mat);
-    claw.position.set(fx, -0.115, 0.025);
-    claw.rotation.x = Math.PI + 0.38;
-    claw.castShadow = true;
-    hand.add(claw);
-  }
-  const thumb = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.1, 5), mat);
-  thumb.position.set(side * -0.068, -0.03, 0.032);
-  thumb.rotation.set(Math.PI + 0.3, 0, side * 0.65);
-  hand.add(thumb);
-  return hand;
 }
 
 /**
@@ -790,259 +539,260 @@ function createCharacterAccent(group: THREE.Group, colorHex: number, radius: num
   };
 }
 
-// ---------- THE PALE NUN GHOST RIG (Upgraded 512px PBR + Lathe + Rippling Veil + Fresnel + Smoke!) ----------
+// ---------- SHARED DRACO/GLTF LOADER & ANISOTROPY CAP ----------
+
+let characterAnisotropyCap = 2;
+export function setCharacterAnisotropyTier(tier: 'low' | 'med' | 'high'): void {
+  characterAnisotropyCap = tier === 'low' ? 1 : tier === 'med' ? 2 : 4;
+}
+
+const sharedDracoLoader = new DRACOLoader();
+sharedDracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
+const sharedGltfLoader = new GLTFLoader();
+sharedGltfLoader.setDRACOLoader(sharedDracoLoader);
+
+const HEAD_UPPER_RE = /head|hair|face|eye|brow|mouth|band|forehead|mask|neck|hat|cap|hood|veil|wimple/i;
+
+function pickClip(clips: THREE.AnimationClip[], pattern: RegExp): THREE.AnimationClip | null {
+  return clips.find((c) => pattern.test(c.name)) ?? null;
+}
+
+let nunGhostAssetPromise: Promise<GLTF | null> | null = null;
+function getNunGhostAsset(): Promise<GLTF | null> {
+  if (nunGhostAssetPromise) return nunGhostAssetPromise;
+  nunGhostAssetPromise = new Promise<GLTF | null>((resolve) => {
+    sharedGltfLoader.load(
+      '/models/nun_ghost.glb',
+      (gltf) => resolve(gltf),
+      undefined,
+      () => resolve(null)
+    );
+  });
+  return nunGhostAssetPromise;
+}
+
+// Warm the sole Ghost GLB once on module load
+void getNunGhostAsset();
+
+// ---------- THE PALE NUN GHOST RIG (Pure GLB /models/nun_ghost.glb — zero coded mesh data!) ----------
 
 export function createNunGhostRig(): CharacterRig {
   const group = new THREE.Group();
   const bodyPivot = new THREE.Group();
   group.add(bodyPivot);
 
-  const habitPBR = createWovenClothPBR('#0e1013', 'rgba(4,5,6,0.96)', 'rgba(38,34,28,0.45)', 707, true);
-  const wimplePBR = createWovenClothPBR('#d2d0cc', 'rgba(54,48,40,0.68)', 'rgba(84,26,26,0.22)', 717, false);
-  const facePBR = createPaleNunFacePBR();
-  const goldPBR = getScratchedGoldPBR();
-
-  const habitMat = new THREE.MeshStandardMaterial({
-    map: habitPBR.map,
-    bumpMap: habitPBR.bumpMap,
-    bumpScale: 0.035,
-    roughnessMap: habitPBR.roughnessMap,
-    alphaMap: habitPBR.alphaMap,
-    alphaTest: 0.4,
-    roughness: 0.9,
-    metalness: 0.04,
-    side: THREE.DoubleSide,
-  });
-  const wimpleMat = new THREE.MeshStandardMaterial({
-    map: wimplePBR.map,
-    bumpMap: wimplePBR.bumpMap,
-    bumpScale: 0.028,
-    roughnessMap: wimplePBR.roughnessMap,
-    roughness: 0.88,
-  });
-  const faceMat = new THREE.MeshPhysicalMaterial({
-    map: facePBR.map,
-    bumpMap: facePBR.bumpMap,
-    bumpScale: 0.03,
-    roughnessMap: facePBR.roughnessMap,
-    roughness: 0.72,
-    sheen: 0.35,
-    sheenColor: new THREE.Color(0x9fb8c9),
-    emissive: 0x1c0608,
-    emissiveIntensity: 0.22,
-  });
-  const skinMat = new THREE.MeshPhysicalMaterial({
-    color: 0xbec7cb,
-    roughness: 0.74,
-    sheen: 0.3,
-    sheenColor: new THREE.Color(0x9eb4be),
-  });
-  const goldMat = new THREE.MeshStandardMaterial({
-    map: goldPBR.map,
-    bumpMap: goldPBR.bumpMap,
-    bumpScale: 0.02,
-    roughnessMap: goldPBR.roughnessMap,
-    metalness: 0.88,
-    roughness: 0.28,
-    emissive: 0x422d00,
-    emissiveIntensity: 0.25,
-  });
-
-  // 1. Sculpted LatheGeometry black habit skirt with vertical folds & rippling tattered hem!
-  const skirt = buildDrapedRobeLathe(
-    [[0.66, 0.04], [0.52, 0.42], [0.36, 0.96], [0.28, 1.38], [0.42, 1.62], [0.28, 1.78]],
-    22,
-    10,
-    0.055,
-    habitMat
-  );
-  bodyPivot.add(skirt.mesh);
-
-  // Subtle ash-blue / cold spectral Fresnel rim outline around the robe silhouette
-  const rimMat = createFresnelRimMaterial(0x90b4d0, 2.7, 0.62);
-  const rimRobe = buildDrapedRobeLathe(
-    [[0.69, 0.07], [0.55, 0.44], [0.39, 0.98], [0.31, 1.4], [0.45, 1.64], [0.31, 1.8]],
-    18,
-    6,
-    0.03,
-    rimMat
-  );
-  bodyPivot.add(rimRobe.mesh);
-
-  // 2. Stained off-white chest bib / guimpe sculpted cleanly over chest
-  const bib = new THREE.Mesh(
-    new THREE.LatheGeometry(
-      [new THREE.Vector2(0.46, 0.0), new THREE.Vector2(0.4, 0.24), new THREE.Vector2(0.24, 0.56)],
-      16
-    ),
-    wimpleMat
-  );
-  bib.scale.set(1.02, 1.0, 0.62);
-  bib.position.set(0, 1.18, 0.14);
-  bodyPivot.add(bib);
-
-  // 3. Ornate scratched-gold rosary chain & pendant cross (glints brilliantly in flashlights!)
-  const crossPivot = new THREE.Group();
-  crossPivot.position.set(0, 1.64, 0.27);
-  const chainL = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.38, 0.018), goldMat);
-  chainL.position.set(-0.08, -0.18, 0.04);
-  chainL.rotation.z = 0.28;
-  const chainR = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.38, 0.018), goldMat);
-  chainR.position.set(0.08, -0.18, 0.04);
-  chainR.rotation.z = -0.28;
-  const crossVert = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.38, 0.034), goldMat);
-  crossVert.position.set(0, -0.46, 0.09);
-  const crossHoriz = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.056, 0.034), goldMat);
-  crossHoriz.position.set(0, -0.39, 0.09);
-  crossPivot.add(chainL, chainR, crossVert, crossHoriz);
-  bodyPivot.add(crossPivot);
-
-  // 4. Sculpted Head with brow ridge, contoured cheekbones, recessed eye sockets & tracking eyes
-  const headPivot = new THREE.Group();
-  headPivot.position.set(0, 1.96, 0);
-  bodyPivot.add(headPivot);
-
-  const headCore = new THREE.Mesh(new THREE.SphereGeometry(0.32, 18, 16), habitMat);
-  headCore.scale.set(0.95, 1.14, 1.0);
-  headPivot.add(headCore);
-
-  // Detailed cracked-white screaming face mesh
-  const faceMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.275, 0.245, 0.56, 18, 1, true, -Math.PI * 0.44, Math.PI * 0.88),
-    faceMat
-  );
-  faceMesh.position.set(0, -0.02, 0.07);
-  headPivot.add(faceMesh);
-
-  // Sculpted 3D brow ridge & cheekbones for true horror lighting shadows!
-  const brow = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.055, 0.09), skinMat);
-  brow.position.set(0, 0.115, 0.27);
-  headPivot.add(brow);
-  for (const side of [-1, 1]) {
-    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), skinMat);
-    cheek.scale.set(1.2, 0.72, 0.7);
-    cheek.position.set(side * 0.13, -0.02, 0.25);
-    headPivot.add(cheek);
-  }
-
-  // Reflective glowing yellow catchlight eyes (flare bright white-gold under Survivor flashlight!)
-  const eyeGlowMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
-  const eyes: THREE.Mesh[] = [];
-  for (const side of [-1, 1]) {
-    const glowEye = new THREE.Mesh(new THREE.SphereGeometry(0.027, 8, 8), eyeGlowMat);
-    glowEye.position.set(side * 0.092, 0.048, 0.325);
-    headPivot.add(glowEye);
-    eyes.push(glowEye);
-  }
-
-  // Stained white wimple headband & chin wrap
-  const wimpleBand = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.315, 0.31, 0.17, 16, 1, false, -Math.PI * 0.55, Math.PI * 1.1),
-    wimpleMat
-  );
-  wimpleBand.position.set(0, 0.19, 0.03);
-  wimpleBand.rotation.x = -0.18;
-  headPivot.add(wimpleBand);
-
-  const wimpleWrap = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.22, 0.28), wimpleMat);
-  wimpleWrap.position.set(0, -0.26, -0.02);
-  headPivot.add(wimpleWrap);
-
-  // Flowing multi-layered tattered black veil with live vertex ripple!
-  const veilSkirt = buildDrapedRobeLathe(
-    [[0.46, -1.0], [0.42, -0.45], [0.36, 0.05], [0.34, 0.38]],
-    14,
-    5,
-    0.04,
-    habitMat
-  );
-  veilSkirt.mesh.scale.set(1.05, 1.0, 0.85);
-  veilSkirt.mesh.position.set(0, 0.02, -0.14);
-  headPivot.add(veilSkirt.mesh);
-
-  // 5. Long black habit sleeves with articulated pale clawed hands
-  const makeNunArm = (side: -1 | 1) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(side * 0.42, 1.56, 0);
-    const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.18, 0.68, 10), habitMat);
-    sleeve.position.set(0, -0.28, 0.1);
-    sleeve.rotation.x = -0.32;
-    pivot.add(sleeve);
-    const hand = buildClawedHand(skinMat, side);
-    hand.position.set(0, -0.62, 0.24);
-    pivot.add(hand);
-    bodyPivot.add(pivot);
-    return pivot;
-  };
-  const leftArmPivot = makeNunArm(-1);
-  const rightArmPivot = makeNunArm(1);
-
-  // 6. Drifting ash/smoke trail & subtle floor terror ring
   const smoke = createSmokeTrail(0x2d3336);
   group.add(smoke.points);
 
-  const aura = new THREE.Mesh(
-    new THREE.RingGeometry(0.68, 0.86, 24),
-    new THREE.MeshBasicMaterial({
-      color: 0x991b1b,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.4,
-    })
-  );
+  const auraMat = new THREE.MeshBasicMaterial({
+    color: 0x991b1b,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.4,
+  });
+  const aura = new THREE.Mesh(new THREE.RingGeometry(0.68, 0.86, 24), auraMat);
   aura.rotation.x = -Math.PI / 2;
   aura.position.y = 0.03;
   group.add(aura);
 
-  applyShadows(bodyPivot);
+  let disposed = false;
+  let glbRoot: THREE.Object3D | null = null;
+  let mixer: THREE.AnimationMixer | null = null;
+  let activeAction: THREE.AnimationAction | null = null;
+  let activeState: 'idle' | 'move' | 'attack' | 'cast' | null = null;
+  const actions: Partial<Record<'idle' | 'move' | 'attack' | 'cast', THREE.AnimationAction>> = {};
+  const glbMaterials: THREE.Material[] = [];
+  const headMeshes: THREE.Mesh[] = [];
+  let lastAnimTime = -1;
+
+  const fadeToGhostState = (next: 'idle' | 'move' | 'attack' | 'cast', timeScale = 1.0) => {
+    const nextAction =
+      actions[next] ??
+      (next === 'attack' || next === 'cast' ? actions.move : undefined) ??
+      actions.idle;
+    if (!nextAction) return;
+    nextAction.timeScale = timeScale;
+    if (activeState === next && activeAction === nextAction) return;
+    nextAction.setLoop(next === 'attack' ? THREE.LoopOnce : THREE.LoopRepeat, next === 'attack' ? 1 : Infinity);
+    nextAction.clampWhenFinished = next === 'attack';
+    nextAction.reset().play();
+    if (activeAction && activeAction !== nextAction) {
+      activeAction.crossFadeTo(nextAction, 0.16, true);
+    }
+    activeAction = nextAction;
+    activeState = next;
+  };
+
+  void getNunGhostAsset().then((gltf) => {
+    if (!gltf || disposed) return;
+    const cloned = SkeletonUtils.clone(gltf.scene);
+
+    // Normalize standing height to ~1.82m, centered on X/Z with feet grounded at y = 0
+    const box = new THREE.Box3().setFromObject(cloned);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+    const scale = size.y > 0.05 ? 1.82 / size.y : 1;
+    const wrapper = new THREE.Group();
+    cloned.scale.setScalar(scale);
+    cloned.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+    wrapper.add(cloned);
+
+    cloned.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.userData.isSharedAsset = true;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      if (HEAD_UPPER_RE.test(mesh.name || '') || HEAD_UPPER_RE.test(node.parent?.name || '')) {
+        mesh.userData.isHeadOrUpper = true;
+        headMeshes.push(mesh);
+      }
+      const srcMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const clonedMats = srcMats.map((m) => {
+        const cm = m.clone() as THREE.MeshStandardMaterial;
+        if (cm.map) {
+          cm.map.colorSpace = THREE.SRGBColorSpace;
+          cm.map.anisotropy = characterAnisotropyCap;
+        }
+        if (cm.emissiveMap) {
+          cm.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+          cm.emissiveMap.anisotropy = characterAnisotropyCap;
+        }
+        for (const lin of [cm.roughnessMap, cm.metalnessMap, cm.normalMap]) {
+          if (lin) {
+            lin.colorSpace = THREE.NoColorSpace;
+            lin.anisotropy = characterAnisotropyCap;
+          }
+        }
+        glbMaterials.push(cm);
+        return cm;
+      });
+      mesh.material = Array.isArray(mesh.material) ? clonedMats : clonedMats[0];
+    });
+
+    bodyPivot.add(wrapper);
+    glbRoot = wrapper;
+
+    if (gltf.animations && gltf.animations.length > 0) {
+      mixer = new THREE.AnimationMixer(wrapper);
+      const idleClip = pickClip(gltf.animations, /idle|hover|float|stand/i) ?? gltf.animations[0];
+      const moveClip = pickClip(gltf.animations, /walk|run|glide|move|sprint/i);
+      const attackClip = pickClip(gltf.animations, /attack|slash|strike|swing|hit/i);
+      const castClip = pickClip(gltf.animations, /cast|spell|hypno|teleport/i);
+      if (idleClip) actions.idle = mixer.clipAction(idleClip);
+      if (moveClip) actions.move = mixer.clipAction(moveClip);
+      if (attackClip) actions.attack = mixer.clipAction(attackClip);
+      if (castClip) actions.cast = mixer.clipAction(castClip);
+      fadeToGhostState('idle', 1.0);
+    }
+  });
 
   return {
     group,
     updateAnimation(speed, timeSec, optsOrTarget, flashlightHit) {
-      // Gliding float + subtle breathing chest motion
-      const breath = Math.sin(timeSec * 1.9) * 0.016;
-      bodyPivot.position.y = 0.1 + Math.sin(timeSec * 2.4) * 0.08;
-      bodyPivot.scale.set(1 + breath * 0.5, 1 + breath, 1 + breath * 0.5);
+      const opts = optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) ? optsOrTarget : null;
+      const isFlashHit = opts ? Boolean(opts.flashlightHit) : Boolean(flashlightHit);
+      const isFrozen = Boolean(opts?.frozen);
+      const isAttacking = Boolean(opts?.attacking);
+      const isCasting = Boolean(opts?.casting);
+      const isLocal = Boolean(opts?.isLocal);
+      const dt = lastAnimTime < 0 ? 0.016 : Math.min(0.1, Math.max(0, timeSec - lastAnimTime));
+      lastAnimTime = timeSec;
 
-      // Erratic uncanny neck twitch
-      // Uncanny neck twitch (respects player.yaw — no world lookAt override)
-      const burst = Math.sin(timeSec * 13.7) > 0.965 ? Math.sin(timeSec * 97.0) * 0.24 : 0;
-      headPivot.rotation.y = Math.sin(timeSec * 0.65) * 0.05;
-      headPivot.rotation.z = Math.sin(timeSec * 1.4) * 0.11 + burst;
-      headPivot.rotation.x = Math.sin(timeSec * 0.9) * 0.05;
-      crossPivot.rotation.z = Math.sin(timeSec * 2.2) * 0.09 + burst * 0.4;
-
-      const isFlashHit =
-        optsOrTarget && !(optsOrTarget instanceof THREE.Vector3)
-          ? Boolean(optsOrTarget.flashlightHit)
-          : Boolean(flashlightHit);
-
-      // Flashlight catchlight flare & crimson distortion jitter!
-      if (isFlashHit) {
-        eyeGlowMat.color.setHex(0xffffff);
-        for (const e of eyes) e.scale.setScalar(1.45);
-        rimMat.uniforms.uColor.value.setHex(0xdc2626);
-        rimMat.uniforms.uIntensity.value = 1.45;
-        headPivot.position.x = Math.sin(timeSec * 72.0) * 0.025;
-      } else {
-        eyeGlowMat.color.setHex(0xfacc15);
-        for (const e of eyes) e.scale.setScalar(1.0);
-        rimMat.uniforms.uColor.value.setHex(0x90b4d0);
-        rimMat.uniforms.uIntensity.value = 0.62;
-        headPivot.position.x = 0;
+      for (const hm of headMeshes) {
+        hm.visible = !isLocal;
       }
 
-      const reach = speed > 0.2 ? -0.58 + Math.sin(timeSec * 6.5) * 0.16 : -0.2 + Math.sin(timeSec * 1.8) * 0.06;
-      leftArmPivot.rotation.x = reach;
-      rightArmPivot.rotation.x = reach + Math.sin(timeSec * 2.4) * 0.05;
+      if (mixer) {
+        if (isAttacking) fadeToGhostState('attack', 1.15);
+        else if (isCasting) fadeToGhostState('cast', 1.0);
+        else if (!isFrozen && speed >= 0.15) fadeToGhostState('move', Math.max(0.85, Math.min(1.65, speed / 5.5)));
+        else fadeToGhostState('idle', 1.0);
+        if (!isFrozen) mixer.update(dt);
+      }
 
-      rippleSkirt(skirt, timeSec, speed);
-      rippleSkirt(rimRobe, timeSec, speed);
-      rippleSkirt(veilSkirt, timeSec * 1.2, speed);
-      smoke.update(timeSec, speed);
+      const breath = Math.sin(timeSec * 1.9) * 0.018;
+      const burst = !isFrozen && Math.sin(timeSec * 13.7) > 0.965 ? Math.sin(timeSec * 97.0) * 0.12 : 0;
 
-      const pulse = 1 + Math.sin(timeSec * 4.0) * 0.1;
+      if (isFrozen) {
+        bodyPivot.position.y = 0.04;
+        bodyPivot.rotation.set(0, 0, 0);
+        bodyPivot.scale.set(1, 1, 1);
+        auraMat.color.setHex(0x38bdf8);
+        auraMat.opacity = 0.55;
+      } else if (isAttacking) {
+        bodyPivot.position.y = 0.12 + Math.sin(timeSec * 22) * 0.03;
+        bodyPivot.rotation.set(0.28, Math.sin(timeSec * 28) * 0.24, Math.sin(timeSec * 18) * 0.08);
+        bodyPivot.scale.set(1.03, 1.02, 1.03);
+        auraMat.color.setHex(0xf43f5e);
+        auraMat.opacity = 0.68;
+      } else if (isCasting) {
+        bodyPivot.position.y = 0.18 + Math.sin(timeSec * 5.0) * 0.07;
+        bodyPivot.rotation.set(-0.08, Math.sin(timeSec * 6.0) * 0.08, burst * 0.4);
+        bodyPivot.scale.set(1 + breath, 1 + breath * 1.4, 1 + breath);
+        auraMat.color.setHex(0xa855f7);
+        auraMat.opacity = 0.66;
+      } else if (speed >= 0.15) {
+        const freq = 5.4 + Math.min(5.0, speed * 0.55);
+        bodyPivot.position.y = 0.09 + Math.abs(Math.sin(timeSec * freq)) * 0.055;
+        bodyPivot.rotation.set(
+          Math.min(0.26, 0.08 + speed * 0.024),
+          Math.cos(timeSec * freq) * 0.05,
+          Math.sin(timeSec * freq) * 0.045 + burst * 0.5
+        );
+        bodyPivot.scale.set(1 + breath * 0.5, 1 + breath, 1 + breath * 0.5);
+        auraMat.color.setHex(isFlashHit ? 0xdc2626 : 0x991b1b);
+        auraMat.opacity = isFlashHit ? 0.62 : 0.42;
+      } else {
+        bodyPivot.position.y = 0.08 + Math.sin(timeSec * 2.1) * 0.065;
+        bodyPivot.rotation.set(
+          Math.sin(timeSec * 0.9) * 0.03,
+          Math.sin(timeSec * 0.65) * 0.05,
+          Math.sin(timeSec * 1.35) * 0.04 + burst
+        );
+        bodyPivot.scale.set(1 + breath * 0.5, 1 + breath, 1 + breath * 0.5);
+        auraMat.color.setHex(isFlashHit ? 0xdc2626 : 0x991b1b);
+        auraMat.opacity = isFlashHit ? 0.62 : 0.38;
+      }
+
+      bodyPivot.position.x = isFlashHit && !isFrozen ? Math.sin(timeSec * 72.0) * 0.022 : 0;
+
+      for (const m of glbMaterials) {
+        const sm = m as THREE.MeshStandardMaterial;
+        if (isFrozen) {
+          sm.emissive?.setHex(0x0c4a6e);
+          sm.emissiveIntensity = 0.55;
+        } else if (isCasting) {
+          sm.emissive?.setHex(0x3b0764);
+          sm.emissiveIntensity = 0.32;
+        } else if (isFlashHit) {
+          sm.emissive?.setHex(0x450a0a);
+          sm.emissiveIntensity = 0.25;
+        } else {
+          sm.emissive?.setHex(0x000000);
+          sm.emissiveIntensity = 0;
+        }
+      }
+
+      smoke.update(timeSec, isFrozen ? 0 : speed);
+      const pulse = 1 + Math.sin(timeSec * (isCasting ? 9.0 : 4.0)) * (isCasting ? 0.18 : 0.1);
       aura.scale.set(pulse, pulse, 1);
+    },
+    dispose() {
+      disposed = true;
+      if (mixer) {
+        mixer.stopAllAction();
+        if (glbRoot) mixer.uncacheRoot(glbRoot);
+        mixer = null;
+      }
+      for (const m of glbMaterials) m.dispose();
+      glbMaterials.length = 0;
+      smoke.points.geometry.dispose();
+      (smoke.points.material as THREE.Material).dispose();
+      aura.geometry.dispose();
+      auraMat.dispose();
     },
   };
 }
@@ -1920,21 +1670,11 @@ function createHeadbandPlateTexture(): THREE.CanvasTexture {
  * re-fetching or duplicating GPU textures. Falls back silently to procedural Veil Shinobi
  * while streaming in or if loading fails.
  */
-let characterAnisotropyCap = 2;
-export function setCharacterAnisotropyTier(tier: 'low' | 'med' | 'high'): void {
-  characterAnisotropyCap = tier === 'low' ? 1 : tier === 'med' ? 2 : 4;
-}
-
-const survivorDracoLoader = new DRACOLoader();
-survivorDracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
-const survivorGltfLoader = new GLTFLoader();
-survivorGltfLoader.setDRACOLoader(survivorDracoLoader);
-
 let survivorAssetPromise: Promise<GLTF | null> | null = null;
 function getSurvivorCharacterAsset(): Promise<GLTF | null> {
   if (survivorAssetPromise) return survivorAssetPromise;
   survivorAssetPromise = new Promise<GLTF | null>((resolve) => {
-    survivorGltfLoader.load(
+    sharedGltfLoader.load(
       '/models/survivor_character.glb',
       (gltf) => resolve(gltf),
       undefined,
@@ -1946,12 +1686,6 @@ function getSurvivorCharacterAsset(): Promise<GLTF | null> {
 
 // Warm cache on module load so the 12MB GLB streams once in the background
 void getSurvivorCharacterAsset();
-
-const HEAD_UPPER_RE = /head|hair|face|eye|brow|mouth|band|forehead|mask|neck|hat|cap/i;
-
-function pickClip(clips: THREE.AnimationClip[], pattern: RegExp): THREE.AnimationClip | null {
-  return clips.find((c) => pattern.test(c.name)) ?? null;
-}
 
 /**
  * Veil (Invisibility) Survivor rig:
