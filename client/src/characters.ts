@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 /**
  * Single source of truth for character rig facing alignment.
@@ -61,6 +63,10 @@ export interface AnimationOptions {
   radarActive?: boolean;
   invisibleActive?: boolean;
   freezeActive?: boolean;
+  hypnotized?: boolean;
+  frozen?: boolean;
+  dead?: boolean;
+  isLocal?: boolean;
 }
 
 export interface CharacterRig {
@@ -1909,9 +1915,54 @@ function createHeadbandPlateTexture(): THREE.CanvasTexture {
 }
 
 /**
+ * Cached `/models/naruto_survivor.glb` loader (supports Draco compression via DRACOLoader).
+ * Cloned cleanly via SkeletonUtils.clone() for multiple Survivors & Decoy Replicas without
+ * re-fetching or duplicating GPU textures. Falls back silently to procedural Veil Shinobi
+ * if the file isn't uploaded yet or fails to load.
+ */
+let characterAnisotropyCap = 2;
+export function setCharacterAnisotropyTier(tier: 'low' | 'med' | 'high'): void {
+  characterAnisotropyCap = tier === 'low' ? 1 : tier === 'med' ? 2 : 4;
+}
+
+const narutoDracoLoader = new DRACOLoader();
+narutoDracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
+const narutoGltfLoader = new GLTFLoader();
+narutoGltfLoader.setDRACOLoader(narutoDracoLoader);
+
+let narutoAssetPromise: Promise<GLTF | null> | null = null;
+function getNarutoSurvivorAsset(): Promise<GLTF | null> {
+  if (narutoAssetPromise) return narutoAssetPromise;
+  narutoAssetPromise = fetch('/models/naruto_survivor.glb', { method: 'HEAD' })
+    .then((res) => {
+      if (!res.ok) return null;
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (ctype.includes('text/html')) return null; // Vite SPA fallback 404 HTML
+      return new Promise<GLTF | null>((resolve) => {
+        narutoGltfLoader.load(
+          '/models/naruto_survivor.glb',
+          (gltf) => resolve(gltf),
+          undefined,
+          () => resolve(null)
+        );
+      });
+    })
+    .catch(() => null);
+  return narutoAssetPromise;
+}
+
+const HEAD_UPPER_RE = /head|hair|face|eye|brow|mouth|band|forehead|mask|neck|hat|cap/i;
+
+function pickClip(clips: THREE.AnimationClip[], pattern: RegExp): THREE.AnimationClip | null {
+  return clips.find((c) => pattern.test(c.name)) ?? null;
+}
+
+/**
  * Stylized Orange-and-Black Ninja Shinobi rig for the Veil (Invisibility) Survivor class:
- * Spiky blonde hair, metal spiral headband with fluttering tails, black/orange tracksuit jacket,
- * thigh bandage & kunai holster, shinobi sandals, plus smoke-puff translucent invisibility FX.
+ * Loads & caches `/models/naruto_survivor.glb` with SkeletonUtils.clone + AnimationMixer
+ * state machine (Idle / Walk / Sprint / Hypnotized / Frozen / Dead), normalized to 1.72m
+ * height with feet grounded at y=0 and forward aligned to `-Z`. Safe procedural fallback
+ * renders immediately if the GLB is still loading or hasn't been added yet.
  */
 export function createVeilShinobiRig(): CharacterRig {
   const group = new THREE.Group();
@@ -2096,44 +2147,215 @@ export function createVeilShinobiRig(): CharacterRig {
   });
   const puffPoints = new THREE.Points(puffGeo, puffMat);
   puffPoints.visible = false;
+  puffPoints.userData.isVfx = true;
   group.add(puffPoints);
 
   applyShadows(bodyPivot);
   let veilAmount = 0;
   const characterAccent = createCharacterAccent(group, 0x67e8f9, 0.45);
 
-  return {
+  // ---- Optional GLB Upgrade + AnimationMixer State Machine ----
+  let disposed = false;
+  let usingGlb = false;
+  let glbRoot: THREE.Object3D | null = null;
+  let mixer: THREE.AnimationMixer | null = null;
+  let activeAction: THREE.AnimationAction | null = null;
+  let activeState: 'idle' | 'walk' | 'sprint' | 'stun' | 'dead' | null = null;
+  const actions: Partial<Record<'idle' | 'walk' | 'sprint' | 'stun' | 'dead', THREE.AnimationAction>> = {};
+  const glbMaterials: THREE.Material[] = [];
+  const headMeshes: THREE.Mesh[] = [];
+  let lastAnimTime = -1;
+
+  const fadeToState = (next: 'idle' | 'walk' | 'sprint' | 'stun' | 'dead', timeScale = 1.0) => {
+    const nextAction =
+      actions[next] ??
+      (next === 'sprint' ? actions.walk : undefined) ??
+      (next === 'stun' ? actions.idle : undefined) ??
+      actions.idle;
+    if (!nextAction) return;
+    nextAction.timeScale = timeScale;
+    if (activeState === next && activeAction === nextAction) return;
+    if (next === 'dead') {
+      nextAction.setLoop(THREE.LoopOnce, 1);
+      nextAction.clampWhenFinished = true;
+    } else {
+      nextAction.setLoop(THREE.LoopRepeat, Infinity);
+    }
+    nextAction.reset().play();
+    if (activeAction && activeAction !== nextAction) {
+      activeAction.crossFadeTo(nextAction, 0.18, true);
+    }
+    activeAction = nextAction;
+    activeState = next;
+  };
+
+  void getNarutoSurvivorAsset().then((gltf) => {
+    if (!gltf || disposed) return;
+    const cloned = SkeletonUtils.clone(gltf.scene);
+
+    // Normalize standing height to 1.72m, centered on X/Z with feet grounded flush at y = 0
+    const box = new THREE.Box3().setFromObject(cloned);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+    const scale = size.y > 0.05 ? 1.72 / size.y : 1;
+    const wrapper = new THREE.Group();
+    cloned.scale.setScalar(scale);
+    cloned.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+    wrapper.add(cloned);
+
+    cloned.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.userData.isSharedAsset = true;
+      mesh.castShadow = !group.userData.isReplica;
+      mesh.receiveShadow = !group.userData.isReplica;
+      if (HEAD_UPPER_RE.test(mesh.name || '') || HEAD_UPPER_RE.test(node.parent?.name || '')) {
+        mesh.userData.isHeadOrUpper = true;
+        headMeshes.push(mesh);
+      }
+
+      const srcMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const clonedMats = srcMats.map((m) => {
+        const cm = m.clone() as THREE.MeshStandardMaterial;
+        if (cm.map) {
+          cm.map.colorSpace = THREE.SRGBColorSpace;
+          cm.map.anisotropy = characterAnisotropyCap;
+        }
+        if (cm.emissiveMap) {
+          cm.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+          cm.emissiveMap.anisotropy = characterAnisotropyCap;
+        }
+        for (const lin of [cm.roughnessMap, cm.metalnessMap, cm.normalMap]) {
+          if (lin) {
+            lin.colorSpace = THREE.NoColorSpace;
+            lin.anisotropy = characterAnisotropyCap;
+          }
+        }
+        cm.transparent = true;
+        glbMaterials.push(cm);
+        return cm;
+      });
+      mesh.material = Array.isArray(mesh.material) ? clonedMats : clonedMats[0];
+    });
+
+    // Clear fallback procedural children and mount the normalized GLB rig
+    while (bodyPivot.children.length > 0) bodyPivot.remove(bodyPivot.children[0]);
+    bodyPivot.add(wrapper);
+    glbRoot = wrapper;
+    usingGlb = true;
+
+    if (gltf.animations && gltf.animations.length > 0) {
+      mixer = new THREE.AnimationMixer(wrapper);
+      const idleClip = pickClip(gltf.animations, /idle|stand|breath/i) ?? gltf.animations[0];
+      const walkClip = pickClip(gltf.animations, /walk|jog/i);
+      const runClip = pickClip(gltf.animations, /run|sprint/i);
+      const stunClip = pickClip(gltf.animations, /stun|hypno|dizz|freeze|hit/i);
+      const deadClip = pickClip(gltf.animations, /dead|death|die|fall|collapse/i);
+      if (idleClip) actions.idle = mixer.clipAction(idleClip);
+      if (walkClip) actions.walk = mixer.clipAction(walkClip);
+      if (runClip) actions.sprint = mixer.clipAction(runClip);
+      if (stunClip) actions.stun = mixer.clipAction(stunClip);
+      if (deadClip) actions.dead = mixer.clipAction(deadClip);
+      fadeToState('idle', 1.0);
+    }
+
+    if (group.userData.isReplica) {
+      applyReplicaVisual(rigHandle);
+    }
+  });
+
+  const rigHandle: CharacterRig = {
     group,
     updateAnimation(speed, timeSec, optsOrTarget) {
-      const invis = Boolean(optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) && optsOrTarget.invisibleActive);
-      veilAmount = THREE.MathUtils.lerp(veilAmount, invis ? 1.0 : 0.0, 0.14);
-      characterAccent.update(timeSec, speed, veilAmount);
+      const opts = optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) ? optsOrTarget : null;
+      const invis = Boolean(opts?.invisibleActive);
+      const isReplica = Boolean(group.userData.isReplica);
+      const isDead = Boolean(opts?.dead);
+      const isStunned = Boolean(opts?.hypnotized || opts?.frozen);
+      const isLocal = Boolean(opts?.isLocal);
+      const dt = lastAnimTime < 0 ? 0.016 : Math.min(0.1, Math.max(0, timeSec - lastAnimTime));
+      lastAnimTime = timeSec;
 
-      const swing = speed > 0.2 ? Math.sin(timeSec * 12) * 0.58 : 0;
-      leftLegPivot.rotation.x = swing;
-      rightLegPivot.rotation.x = -swing;
-      leftArmPivot.rotation.x = speed > 0.2 ? 0.85 : -swing * 0.4;  // iconic ninja run lean!
-      rightArmPivot.rotation.x = speed > 0.2 ? 0.85 : swing * 0.4;
-      bodyPivot.rotation.x = speed > 0.2 ? 0.18 : 0;
-      bodyPivot.position.y = speed > 0.2 ? Math.abs(Math.sin(timeSec * 12)) * 0.065 : Math.sin(timeSec * 2.4) * 0.014;
-      tailPivot.rotation.x = Math.sin(timeSec * 6.0) * 0.12 + Math.min(0.45, speed * 0.06);
+      veilAmount = THREE.MathUtils.lerp(veilAmount, invis && !isDead ? 1.0 : 0.0, 0.14);
+      if (!isReplica && !isDead) characterAccent.update(timeSec, speed, veilAmount);
 
-      // Smoothly fade to translucent mist shimmer during Veil Invisibility!
-      const opacity = 1.0 - veilAmount * 0.78;
-      for (const m of veilMats) m.opacity = opacity;
+      // Hide local player's head/upper-body meshes from their own FP lens (keep shadows)
+      for (const hm of headMeshes) {
+        hm.visible = !(isLocal && !isDead);
+      }
 
-      puffPoints.visible = veilAmount > 0.05;
+      if (usingGlb && mixer) {
+        if (isDead) {
+          fadeToState('dead', 1.0);
+          if (!actions.dead) {
+            bodyPivot.rotation.x = -Math.PI / 2;
+            bodyPivot.position.y = 0.14;
+          }
+        } else if (isStunned) {
+          fadeToState('stun', 1.0);
+          bodyPivot.rotation.z = opts?.frozen ? 0 : Math.sin(timeSec * 4.5) * 0.08;
+        } else if (speed >= 5.6) {
+          fadeToState('sprint', Math.max(0.85, Math.min(1.6, speed / 6.4)));
+          bodyPivot.rotation.z = 0;
+        } else if (speed >= 0.15) {
+          fadeToState('walk', Math.max(0.75, Math.min(1.5, speed / 4.2)));
+          bodyPivot.rotation.z = 0;
+        } else {
+          fadeToState('idle', 1.0);
+          bodyPivot.rotation.z = 0;
+        }
+        mixer.update(dt);
+        if (!isReplica) {
+          const opacity = 1.0 - veilAmount * 0.78;
+          for (const m of glbMaterials) m.opacity = opacity;
+        }
+      } else {
+        // Procedural animation & bone-sway fallback (also drives GLB without embedded clips)
+        const activeSpeed = isDead || isStunned ? 0 : speed;
+        const swing = activeSpeed > 0.15 ? Math.sin(timeSec * 12) * Math.min(0.65, activeSpeed * 0.11) : 0;
+        leftLegPivot.rotation.x = swing;
+        rightLegPivot.rotation.x = -swing;
+        leftArmPivot.rotation.x = activeSpeed > 0.15 ? 0.85 : -swing * 0.4;
+        rightArmPivot.rotation.x = activeSpeed > 0.15 ? 0.85 : swing * 0.4;
+        bodyPivot.rotation.x = isDead ? -Math.PI / 2 : activeSpeed > 0.15 ? 0.18 : 0;
+        bodyPivot.rotation.z = isStunned && !opts?.frozen ? Math.sin(timeSec * 5.0) * 0.1 : 0;
+        bodyPivot.position.y = isDead
+          ? 0.14
+          : activeSpeed > 0.15
+            ? Math.abs(Math.sin(timeSec * 12)) * 0.065
+            : Math.sin(timeSec * 2.4) * 0.014;
+        tailPivot.rotation.x = Math.sin(timeSec * 6.0) * 0.12 + Math.min(0.45, activeSpeed * 0.06);
+
+        if (!isReplica) {
+          const opacity = 1.0 - veilAmount * 0.78;
+          for (const m of veilMats) m.opacity = opacity;
+          for (const m of glbMaterials) m.opacity = opacity;
+        }
+      }
+
+      puffPoints.visible = !isReplica && !isDead && veilAmount > 0.05;
       if (puffPoints.visible) {
         puffMat.opacity = veilAmount * (0.45 + Math.sin(timeSec * 8) * 0.15);
         puffPoints.rotation.y = timeSec * 2.2;
       }
     },
     dispose() {
+      disposed = true;
+      if (mixer) {
+        mixer.stopAllAction();
+        if (glbRoot) mixer.uncacheRoot(glbRoot);
+        mixer = null;
+      }
+      for (const m of glbMaterials) m.dispose();
+      glbMaterials.length = 0;
       characterAccent.dispose();
       puffGeo.dispose();
       puffMat.dispose();
     },
   };
+  return rigHandle;
 }
 
 // ---------- WARDEN ROBO-CAT RIG (Freeze Ghost Survivor — blue cat, red collar, gold bell, 4D pocket!) ----------

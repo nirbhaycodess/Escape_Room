@@ -217,43 +217,57 @@ function createTealPlasterWainscotPBR(): PBRSet {
   b.fillStyle = '#888888';
   b.fillRect(0, 0, size, size);
 
-  // Soft mottled dampness clouds on upper plaster
-  for (let i = 0; i < 240; i++) {
+  // Soft feathered dampness gradients on upper plaster (no hard circles or cartoon flakes!)
+  for (let i = 0; i < 60; i++) {
     const x = rng() * size;
     const y = rng() * railY;
-    const rad = 6 + rng() * 24;
-    const g = 65 + Math.floor(rng() * 52);
-    a.fillStyle = `rgba(${g - 14}, ${g + 8}, ${g + 6}, ${0.09 + rng() * 0.14})`;
-    a.beginPath();
-    a.arc(x, y, rad, 0, Math.PI * 2);
-    a.fill();
+    const rad = 16 + rng() * 36;
+    const g = 58 + Math.floor(rng() * 44);
+    const grad = a.createRadialGradient(x, y, 2, x, y, rad);
+    grad.addColorStop(0, `rgba(${g - 14}, ${g + 6}, ${g + 4}, ${0.08 + rng() * 0.1})`);
+    grad.addColorStop(1, `rgba(${g - 14}, ${g + 6}, ${g + 4}, 0)`);
+    a.fillStyle = grad;
+    a.fillRect(x - rad, y - rad, rad * 2, rad * 2);
   }
 
-  // Exposed dark rotten plaster patches beneath peeled paint
-  for (let i = 0; i < 16; i++) {
-    const px = rng() * size;
-    const py = rng() * (railY - 14);
-    const pw = 12 + rng() * 34;
-    const ph = 10 + rng() * 28;
-    a.fillStyle = 'rgba(38, 43, 39, 0.78)';
+  // Subtle organic aged plaster scuffs & hairline cracks
+  for (let i = 0; i < 20; i++) {
+    let cx = rng() * size;
+    let cy = rng() * (railY - 10);
+    a.strokeStyle = 'rgba(20, 26, 23, 0.34)';
+    a.lineWidth = 0.7 + rng() * 0.6;
     a.beginPath();
-    a.moveTo(px, py);
-    a.lineTo(px + pw * 0.7, py - 4 + rng() * 8);
-    a.lineTo(px + pw, py + ph * 0.6);
-    a.lineTo(px + pw * 0.4, py + ph);
-    a.lineTo(px - 4 + rng() * 6, py + ph * 0.5);
-    a.closePath();
-    a.fill();
-
-    // Pale curled peeling paint edge lip
-    a.strokeStyle = 'rgba(155, 178, 172, 0.65)';
-    a.lineWidth = 1.6;
+    a.moveTo(cx, cy);
+    for (let s = 0; s < 5; s++) {
+      cx += (rng() - 0.5) * 20;
+      cy += (rng() - 0.35) * 16;
+      a.lineTo(cx, Math.min(railY - 4, Math.max(0, cy)));
+    }
     a.stroke();
+    b.strokeStyle = 'rgba(32,32,32,0.5)';
+    b.lineWidth = 1;
+    b.stroke();
+  }
 
-    b.fillStyle = 'rgba(42,42,42,0.85)';
-    b.fillRect(px, py, pw * 0.8, ph * 0.8);
-    r.fillStyle = 'rgba(242,242,242,0.65)';
-    r.fillRect(px, py, pw * 0.8, ph * 0.8);
+  // Vertical wallpaper seam lines
+  for (let sx = 64; sx < size; sx += 64) {
+    a.fillStyle = 'rgba(24, 34, 30, 0.22)';
+    a.fillRect(sx, 0, 1, railY);
+  }
+
+  // Soft weathered damp patches (feathered radial wash, zero hard borders)
+  for (let i = 0; i < 12; i++) {
+    const px = rng() * size;
+    const py = rng() * (railY - 18);
+    const rad = 14 + rng() * 26;
+    const pg = a.createRadialGradient(px, py, 2, px, py, rad);
+    pg.addColorStop(0, 'rgba(34, 38, 34, 0.34)');
+    pg.addColorStop(0.65, 'rgba(42, 46, 40, 0.14)');
+    pg.addColorStop(1, 'rgba(42, 46, 40, 0)');
+    a.fillStyle = pg;
+    a.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+    r.fillStyle = 'rgba(235,235,235,0.22)';
+    r.fillRect(px - rad * 0.5, py - rad * 0.5, rad, rad);
   }
 
   // Vertical damp mold streaks from ceiling
@@ -541,14 +555,27 @@ function createDustyWoodFloorPBR(): PBRSet {
     a.fillRect(jx, y, 2, plankH);
   }
 
-  // Pale fallen plaster dust & ash patches across floor
-  for (let i = 0; i < 85; i++) {
+  // Organic micro-scratches & soft edge dust wear (zero bokeh circles!)
+  for (let i = 0; i < 65; i++) {
     const x = rng() * size;
     const y = rng() * size;
-    a.fillStyle = `rgba(148, 162, 156, ${0.05 + rng() * 0.12})`;
+    const len = 10 + rng() * 38;
+    a.strokeStyle = rng() > 0.5 ? 'rgba(14, 18, 16, 0.22)' : 'rgba(116, 128, 122, 0.1)';
+    a.lineWidth = 0.7 + rng() * 0.8;
     a.beginPath();
-    a.arc(x, y, 4 + rng() * 20, 0, Math.PI * 2);
-    a.fill();
+    a.moveTo(x, y);
+    a.lineTo(x + len, y + (rng() - 0.5) * 4);
+    a.stroke();
+  }
+  for (let p = 0; p < plankCount; p++) {
+    const y = p * plankH;
+    const edge = a.createLinearGradient(0, y, 0, y + plankH);
+    edge.addColorStop(0, 'rgba(8, 12, 10, 0.24)');
+    edge.addColorStop(0.2, 'rgba(0, 0, 0, 0)');
+    edge.addColorStop(0.8, 'rgba(0, 0, 0, 0)');
+    edge.addColorStop(1, 'rgba(8, 12, 10, 0.26)');
+    a.fillStyle = edge;
+    a.fillRect(0, y, size, plankH);
   }
 
   return {
@@ -601,11 +628,23 @@ function createAgedTilePBR(): PBRSet {
     }
   }
 
-  for (let i = 0; i < 65; i++) {
-    a.fillStyle = `rgba(130, 148, 142, ${0.06 + rng() * 0.12})`;
-    a.beginPath();
-    a.arc(rng() * size, rng() * size, 6 + rng() * 20, 0, Math.PI * 2);
-    a.fill();
+  // Fine stone grit & subtle grout-edge grime (zero circular blobs!)
+  for (let i = 0; i < 140; i++) {
+    const x = rng() * size;
+    const y = rng() * size;
+    const w = 1 + rng() * 3;
+    a.fillStyle = rng() > 0.5 ? 'rgba(18, 22, 20, 0.16)' : 'rgba(130, 146, 140, 0.08)';
+    a.fillRect(x, y, w, 1 + rng() * 2);
+  }
+  for (let tx = 0; tx < tiles; tx++) {
+    for (let ty = 0; ty < tiles; ty++) {
+      const wear = a.createLinearGradient(tx * tSize, ty * tSize, tx * tSize + tSize, ty * tSize + tSize);
+      wear.addColorStop(0, 'rgba(10, 14, 12, 0.18)');
+      wear.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
+      wear.addColorStop(1, 'rgba(10, 14, 12, 0.18)');
+      a.fillStyle = wear;
+      a.fillRect(tx * tSize + 2, ty * tSize + 2, tSize - 4, tSize - 4);
+    }
   }
 
   return {
@@ -780,12 +819,19 @@ function createLabConcretePBR(): PBRSet {
     a.lineTo(size, i);
     a.stroke();
   }
-  for (let i = 0; i < 220; i++) {
-    const v = 38 + Math.floor(rng() * 36);
-    a.fillStyle = `rgba(${v - 4}, ${v + 6}, ${v + 5}, 0.14)`;
-    a.beginPath();
-    a.arc(rng() * size, rng() * size, 4 + rng() * 18, 0, Math.PI * 2);
-    a.fill();
+  // Subtle troweled concrete streaks & surface grit (zero circular blobs!)
+  for (let i = 0; i < 120; i++) {
+    const x = rng() * size;
+    const y = rng() * size;
+    const v = 38 + Math.floor(rng() * 34);
+    a.fillStyle = `rgba(${v - 4}, ${v + 6}, ${v + 5}, 0.1)`;
+    a.fillRect(x, y, 6 + rng() * 26, 1 + rng() * 3);
+  }
+  for (let i = 0; i < 40; i++) {
+    const x = rng() * size;
+    const y = rng() * size;
+    a.fillStyle = 'rgba(14, 20, 18, 0.22)';
+    a.fillRect(x, y, 1 + rng() * 2, 1 + rng() * 2);
   }
 
   return {
@@ -1176,6 +1222,10 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     roughnessMap: tealDoorPBR.roughnessMap,
     bumpMap: tealDoorPBR.bumpMap,
     bumpScale: 0.05,
+    color: 0xbccdc9,
+    emissive: 0x0b1615,
+    emissiveIntensity: 0.55,
+    envMapIntensity: 0.85,
     roughness: FLOOR_VISUAL_PRESETS[0].trimRoughness,
     metalness: 0.06,
   });
@@ -1184,6 +1234,10 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     roughnessMap: darkWoodPBR.roughnessMap,
     bumpMap: darkWoodPBR.bumpMap,
     bumpScale: 0.045,
+    color: 0xa69d8e,
+    emissive: 0x0b0907,
+    emissiveIntensity: 0.45,
+    envMapIntensity: 0.8,
     roughness: FLOOR_VISUAL_PRESETS[2].trimRoughness,
     metalness: 0.05,
   });
@@ -1192,9 +1246,12 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     roughnessMap: ironPBR.roughnessMap,
     bumpMap: ironPBR.bumpMap,
     bumpScale: 0.05,
-    color: 0x4b5250,
-    roughness: 0.66,
-    metalness: 0.6,
+    color: 0x677270,
+    emissive: 0x0a0d0c,
+    emissiveIntensity: 0.4,
+    envMapIntensity: 0.9,
+    roughness: 0.62,
+    metalness: 0.52,
   });
   const crateMat = new THREE.MeshStandardMaterial({
     map: woodFloorPBR.map,
@@ -1314,6 +1371,8 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     scene.add(mesh);
 
     woodTrimBatch.add(cx, b.minY + 0.09, cz, w + 0.04, 0.18, d + 0.04);
+    // Subtle dark contact AO strip flush at floorY so trim & walls sit solidly grounded
+    ironBatch.add(cx, b.minY + 0.012, cz, w + 0.08, 0.024, d + 0.08);
     // Floor 0 recessed cellar baseboard crown trim
     if (b.floor === 0) {
       woodTrimBatch.add(cx, b.minY + 0.22, cz, w + 0.06, 0.05, d + 0.06);
@@ -1321,9 +1380,21 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
   }
 
   // ---- 3. DOORFRAMES & PANELED TEAL SWINGING DOORS ----
-  const handleMat = new THREE.MeshBasicMaterial({ color: 0xa69362 });
+  const handleMat = new THREE.MeshStandardMaterial({
+    color: 0xc2a266,
+    roughness: 0.36,
+    metalness: 0.78,
+    emissive: 0x1e160a,
+    emissiveIntensity: 0.3,
+  });
+  const plateMat = new THREE.MeshStandardMaterial({
+    color: 0x3b352a,
+    roughness: 0.55,
+    metalness: 0.65,
+  });
   const doorVisuals = new Map<string, DoorVisual>();
-  const knobGeo = new THREE.BoxGeometry(0.11, 0.06, 0.14);
+  const plateGeo = new THREE.BoxGeometry(0.065, 0.2, 0.015);
+  const knobGeo = new THREE.BoxGeometry(0.11, 0.036, 0.075);
 
   for (const df of DOORS) {
     const postH = df.height;
@@ -1335,6 +1406,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
         woodTrimBatch.add(df.x + side * (df.width / 2 - postW * 0.35), df.y + postH / 2, df.z, postW, postH, thick);
       }
       woodTrimBatch.add(df.x, df.y + postH + 0.06, df.z, df.width + 0.22, 0.2, thick + 0.05);
+      ironBatch.add(df.x, df.y + 0.01, df.z, df.width + 0.14, 0.02, thick + 0.04);
       const transom = new THREE.Mesh(makeWorldBox(df.width, fillH, 0.4, 3.4, true), floorWallMats[df.floor] ?? plasterMat);
       transom.position.set(df.x, df.y + postH + 0.15 + fillH / 2, df.z);
       transom.receiveShadow = true;
@@ -1344,6 +1416,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
         woodTrimBatch.add(df.x, df.y + postH / 2, df.z + side * (df.width / 2 - postW * 0.35), thick, postH, postW);
       }
       woodTrimBatch.add(df.x, df.y + postH + 0.06, df.z, thick + 0.05, 0.2, df.width + 0.22);
+      ironBatch.add(df.x, df.y + 0.01, df.z, thick + 0.04, 0.02, df.width + 0.14);
       const transom = new THREE.Mesh(makeWorldBox(0.4, fillH, df.width, 3.4, true), floorWallMats[df.floor] ?? plasterMat);
       transom.position.set(df.x, df.y + postH + 0.15 + fillH / 2, df.z);
       transom.receiveShadow = true;
@@ -1352,17 +1425,24 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
 
     // Faded teal paneled door leaf (or rusted steel on Asylum floor 2)
     const leafMat = df.isMetal ? ironMat : tealDoorMat;
-    const doorThick = 0.095;
-    const leafH = df.height - 0.06;
+    const doorThick = 0.085;
+    const leafH = df.height - 0.08;
 
     const createLeaf = (w: number, dirSign: 1 | -1): THREE.Group => {
       const pivot = new THREE.Group();
       const panel = new THREE.Mesh(new THREE.BoxGeometry(w, leafH, doorThick), leafMat);
-      panel.position.set(dirSign * (w / 2), leafH / 2, 0);
+      panel.position.set(dirSign * (w / 2), leafH / 2 + 0.015, 0);
+      panel.receiveShadow = true;
+      panel.castShadow = false;
       pivot.add(panel);
-      const knob = new THREE.Mesh(knobGeo, handleMat);
-      knob.position.set(dirSign * (w - 0.16), 1.05, 0);
-      pivot.add(knob);
+      // Flush latch backplate + lever handles on BOTH sides of the door leaf
+      for (const sideZ of [-1, 1]) {
+        const plate = new THREE.Mesh(plateGeo, plateMat);
+        plate.position.set(dirSign * (w - 0.14), 1.05, sideZ * (doorThick / 2 + 0.008));
+        const knob = new THREE.Mesh(knobGeo, handleMat);
+        knob.position.set(dirSign * (w - 0.16), 1.05, sideZ * (doorThick / 2 + 0.042));
+        pivot.add(plate, knob);
+      }
       return pivot;
     };
 
@@ -1371,17 +1451,17 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     if (df.axis === 'z') holder.rotation.y = Math.PI / 2;
 
     if (df.isDouble) {
-      const halfW = (df.width - 0.18) / 2;
+      const halfW = (df.width - 0.24) / 2;
       const pivotA = createLeaf(halfW, 1);
-      pivotA.position.set(-df.width / 2 + 0.07, 0, 0);
+      pivotA.position.set(-df.width / 2 + 0.1, 0, 0);
       const pivotB = createLeaf(halfW, -1);
-      pivotB.position.set(df.width / 2 - 0.07, 0, 0);
+      pivotB.position.set(df.width / 2 - 0.1, 0, 0);
       holder.add(pivotA, pivotB);
       doorVisuals.set(df.id, { def: df, pivotA, pivotB, openAmount: 0 });
     } else {
-      const leafW = df.width - 0.16;
+      const leafW = df.width - 0.22;
       const pivotA = createLeaf(leafW, 1);
-      pivotA.position.set(-df.width / 2 + 0.07, 0, 0);
+      pivotA.position.set(-df.width / 2 + 0.1, 0, 0);
       holder.add(pivotA);
       doorVisuals.set(df.id, { def: df, pivotA, pivotB: null, openAmount: 0 });
     }
@@ -1460,10 +1540,22 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     opacity: 0.48,
     side: THREE.DoubleSide,
   });
+  // Soft feathered alpha gradient texture eliminates hard diagonal triangle edges on light shafts!
+  const [shaftC, shaftCtx] = createCanvas(64);
+  const sg = shaftCtx.createLinearGradient(0, 0, 0, 64);
+  sg.addColorStop(0, 'rgba(255,255,255,0.55)');
+  sg.addColorStop(0.28, 'rgba(255,255,255,0.32)');
+  sg.addColorStop(0.75, 'rgba(255,255,255,0.08)');
+  sg.addColorStop(1, 'rgba(255,255,255,0)');
+  shaftCtx.fillStyle = sg;
+  shaftCtx.fillRect(0, 0, 64, 64);
+  const shaftAlphaTex = makeTex(shaftC, false, false);
+
   const shaftMat = new THREE.MeshBasicMaterial({
     color: 0x9ec4c2,
+    alphaMap: shaftAlphaTex,
     transparent: true,
-    opacity: 0.07,
+    opacity: 0.048,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
@@ -1497,7 +1589,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
 
     // Soft pale cyan-green volumetric shaft spilling through misty window
     const shaft = new THREE.Mesh(
-      new THREE.CylinderGeometry(win.width * 0.44, win.width * 0.92, 6.4, 6, 1, true),
+      new THREE.CylinderGeometry(win.width * 0.42, win.width * 1.05, 6.2, 16, 1, true),
       shaftMat
     );
     shaft.rotation.x = Math.PI / 2 + 0.42;
@@ -2000,7 +2092,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
         ghostAntiGrav && !openDoors.has(id) && dGhost < ANTIGRAV_AURA_RADIUS
           ? Math.sin(timeSec * 26 + dv.def.x) * 0.08
           : 0;
-      const angle = dv.openAmount * 1.62 + rattle;
+      const angle = dv.openAmount * 1.48 + rattle;
       dv.pivotA.rotation.y = angle;
       if (dv.pivotB) dv.pivotB.rotation.y = -angle;
     }

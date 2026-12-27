@@ -387,18 +387,18 @@ for (const floor of [0, 1, 2, 3, 4] as const) {
 for (const s of STAIRS) addUnderStairBoxes(s);
 
 // ---- FLOOR 0: Grand Foyer, Kitchen, Pantry, Morgue, Infirmary, Security, Storage ----
-addWallLineZ(0, -7.0, -15.7, 15.7, [[-10.4, -8.2], [7.4, 9.6]]);
-addWallLineZ(0, 7.0, -15.7, 15.7, [[-10.4, -8.2], [7.4, 9.6]]);
+addWallLineZ(0, -7.0, -15.7, 15.7, [[-12.6, -10.4], [7.4, 9.6]]);
+addWallLineZ(0, 7.0, -15.7, 15.7, [[-12.6, -10.4], [7.4, 9.6]]);
 addWallLineX(0, 0, -15.0, -7.0, [[-12.2, -10.0]]);
 walls.push(makeWall(-15.2, -14.8, -2.0, 6.0, 0, 'interior'));
 addWallLineX(0, 0, 7.0, 19.7, [[9.2, 11.4], [15.4, 17.6]]);
 addWallLineZ(0, 13.6, 0.2, 15.7, [[6.8, 9.0]]);
-addWallLineX(0, -8.4, -7.0, 7.0, [[-1.4, 1.4]]);
+addWallLineX(0, -8.4, -7.0, 7.0, [[-3.8, -1.0]]);
 addWallLineZ(0, 0, -15.7, -8.6, [[-13.0, -10.8]]); // Splits Morgue & Cold Vault!
 
 // ---- FLOOR 1: Atrium Balcony, Master Bed, Library, Dining, Guest Suite, Study, Linen ----
-addWallLineZ(1, -7.4, -15.7, 15.7, [[-10.6, -8.4], [7.6, 9.8]]);
-addWallLineZ(1, 7.4, -15.7, 15.7, [[-10.6, -8.4], [7.6, 9.8]]);
+addWallLineZ(1, -7.4, -15.7, 15.7, [[-10.6, -8.4], [10.4, 12.6]]);
+addWallLineZ(1, 7.4, -15.7, 15.7, [[-10.6, -8.4], [10.4, 12.6]]);
 walls.push(makeWall(-15.0, -14.6, -2.0, 6.0, 1, 'interior'));
 walls.push(makeWall(-10.0, -9.6, -2.0, 6.0, 1, 'interior'));
 walls.push(makeWall(14.8, 15.2, -2.0, 6.0, 1, 'interior'));
@@ -418,13 +418,13 @@ walls.push(
 );
 
 // ---- FLOOR 2: Asylum Wards A/B/C/D, Operating Room, Observation, Sedation ----
-addWallLineZ(2, -7.2, -15.7, 15.7, [[-10.6, -8.4], [7.6, 9.8]]);
-addWallLineZ(2, 7.2, -15.7, 15.7, [[-10.6, -8.4], [7.6, 9.8]]);
+addWallLineZ(2, -7.2, -15.7, 15.7, [[-10.6, -8.4], [10.4, 12.6]]);
+addWallLineZ(2, 7.2, -15.7, 15.7, [[-10.6, -8.4], [10.4, 12.6]]);
 walls.push(makeWall(-15.2, -14.8, -2.0, 6.0, 2, 'interior'));
 walls.push(makeWall(-10.0, -9.6, -2.0, 6.0, 2, 'interior'));
 walls.push(makeWall(14.2, 14.6, -2.0, 6.0, 2, 'interior'));
 walls.push(makeWall(10.0, 10.4, -2.0, 6.0, 2, 'interior'));
-addWallLineX(2, -7.6, -7.2, 7.2, [[-1.1, 1.1]]);
+addWallLineX(2, -7.6, -7.2, 7.2, [[-3.8, -1.6]]);
 addWallLineZ(2, 0, -15.7, -7.8, [[-12.8, -10.6]]);
 addWallLineX(2, -7.4, 7.2, 19.7, [[11.4, 13.6]]);
 addWallLineZ(2, 13.6, -15.7, -7.6, [[-13.0, -10.8]]); // Splits OR & Recovery!
@@ -444,15 +444,15 @@ walls.push(
 );
 
 // ---- FLOOR 3: Attic Lab, Ritual Chamber, Boiler Loft, Clocktower, Archive ----
-addWallLineZ(3, -7.2, -15.7, 15.7, [[-10.6, -8.4], [7.6, 9.8]]);
-addWallLineZ(3, 7.2, -15.7, 15.7, [[-10.6, -8.4], [7.6, 9.8]]);
+addWallLineZ(3, -7.2, -15.7, 15.7, [[-10.6, -8.4], [10.4, 12.6]]);
+addWallLineZ(3, 7.2, -15.7, 15.7, [[-10.6, -8.4], [10.4, 12.6]]);
 walls.push(makeWall(-15.2, -14.8, -2.0, 6.0, 3, 'interior'));
 walls.push(makeWall(-10.0, -9.6, -2.0, 6.0, 3, 'interior'));
 walls.push(makeWall(10.0, 10.4, -2.0, 6.0, 3, 'interior'));
 walls.push(makeWall(14.8, 15.2, -2.0, 6.0, 3, 'interior'));
 addWallLineX(3, -7.6, -19.7, -7.2, [[-12.4, -10.2]]);
 addWallLineX(3, -7.6, 7.2, 19.7, [[12.0, 14.2]]);
-addWallLineX(3, -7.6, -7.2, 7.2, [[-1.4, 1.4]]);
+addWallLineX(3, -7.6, -7.2, 7.2, [[-3.8, -1.0]]);
 addWallLineX(3, 8.4, -7.2, 7.2, [[-1.2, 1.2]]);
 addWallLineZ(3, 0, -15.7, -7.8, [[-13.0, -10.8]]); // Splits Ritual & Archive!
 walls.push(
@@ -469,8 +469,8 @@ walls.push(
 );
 
 // ---- FLOOR 4: Belfry, Isolation Cells, Forbidden Records, High Sanctum, Observatory ----
-addWallLineZ(4, -7.2, -15.7, 15.7, [[-10.6, -8.4], [7.6, 9.8]]);
-addWallLineZ(4, 7.2, -15.7, 15.7, [[-10.6, -8.4], [7.6, 9.8]]);
+addWallLineZ(4, -7.2, -15.7, 15.7, [[-10.6, -8.4], [10.4, 12.6]]);
+addWallLineZ(4, 7.2, -15.7, 15.7, [[-10.6, -8.4], [10.4, 12.6]]);
 walls.push(makeWall(-15.0, -14.6, -2.0, 6.0, 4, 'interior'));
 walls.push(makeWall(-10.0, -9.6, -2.0, 6.0, 4, 'interior'));
 walls.push(makeWall(14.8, 15.2, -2.0, 6.0, 4, 'interior'));

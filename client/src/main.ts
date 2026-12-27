@@ -9,7 +9,7 @@ import {
   type FloorLightingRig,
   type GraphicsQualityTier,
 } from './lighting';
-import { applyCorpsePose, applyReplicaVisual, createMedicAngelRig, createNunGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, updateReplicaShaderTime, yawToModelRotationY, type CharacterRig } from './characters';
+import { applyCorpsePose, applyReplicaVisual, createMedicAngelRig, createNunGhostRig, createTrackerPirateRig, createVeilShinobiRig, createWardenRoboCatRig, lerpAngle, setCharacterAnisotropyTier, updateReplicaShaderTime, yawToModelRotationY, type CharacterRig } from './characters';
 import { MatchClient } from './net';
 import type { DecoyReplica, DeathRemains, GhostId, HighPriorityEvent, RoomSnapshot, SurvivorClass, WorldEvent } from '../../shared/protocol';
 
@@ -80,6 +80,7 @@ const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerH
 
 function applyGraphicsTier(tier: GraphicsTier): void {
   gfxTier = tier;
+  setCharacterAnisotropyTier(tier);
   if (floorLightingRig) floorLightingRig.quality = tier;
   const dpr = window.devicePixelRatio || 1;
   const maxRatio = tier === 'low' ? 1.0 : tier === 'med' ? 1.25 : 1.5;
@@ -2432,21 +2433,37 @@ function animate(now: number): void {
         timeSec
       );
 
+      // Compute real remote horizontal velocity so AnimationMixer blends Idle / Walk / Sprint smoothly!
+      const prev = entry.rig.group.userData.lastNetPos as { x: number; z: number; t: number } | undefined;
+      let remoteSpeed = 0;
+      if (prev) {
+        const dtS = Math.max(0.016, timeSec - prev.t);
+        remoteSpeed = Math.min(10, Math.hypot(renderX - prev.x, renderZ - prev.z) / dtS);
+      }
+      entry.rig.group.userData.lastNetPos = { x: renderX, z: renderZ, t: timeSec };
+
       if (p.role === 'ghost' && me?.role === 'survivor') {
         const gDist = Math.hypot(p.x - me.x, p.z - me.z);
         const toGX = (p.x - me.x) / Math.max(0.01, gDist);
         const toGZ = (p.z - me.z) / Math.max(0.01, gDist);
         const dot = toGX * (-Math.sin(yaw)) + toGZ * (-Math.cos(yaw));
         const flashHit = Boolean(me.flashlightOn && gDist < 20 && dot > 0.88);
-        entry.rig.updateAnimation(0, timeSec, { flashlightHit: flashHit });
+        entry.rig.updateAnimation(remoteSpeed, timeSec, {
+          flashlightHit: flashHit,
+          frozen: p.frozenUntil > serverTime,
+        });
       } else {
         const ghostFrozenNow = Boolean(latestRoom.players.some((g) => g.role === 'ghost' && g.frozenUntil > serverTime));
-        entry.rig.updateAnimation(0, timeSec, {
+        entry.rig.updateAnimation(remoteSpeed, timeSec, {
           targetPos: p.survivorClass === 'tracker' ? ghostWorldPos : null,
           healActive: p.survivorClass === 'medic' && isHealPulseOn,
           radarActive: p.survivorClass === 'tracker' && p.radarPulseUntil > serverTime,
           invisibleActive: p.survivorClass === 'veil' && p.invisibleUntil > serverTime,
           freezeActive: p.survivorClass === 'warden' && ghostFrozenNow,
+          hypnotized: p.hypnotizedUntil > serverTime,
+          frozen: p.frozenUntil > serverTime,
+          dead: p.status === 'DEAD',
+          isLocal,
         });
       }
     }
