@@ -2451,9 +2451,6 @@ function animate(now: number): void {
         entry.rig.updateAnimation(remoteSpeed, timeSec, {
           flashlightHit: flashHit,
           frozen: p.frozenUntil > serverTime,
-          attacking: p.knifeSwingUntil > serverTime,
-          casting: p.teleportPendingUntil > serverTime,
-          isLocal,
         });
       } else {
         const ghostFrozenNow = Boolean(latestRoom.players.some((g) => g.role === 'ghost' && g.frozenUntil > serverTime));
