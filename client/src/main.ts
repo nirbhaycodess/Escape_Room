@@ -2200,6 +2200,8 @@ let lastPromptText = '';
 let lastNoticeText = '';
 let lastVignetteCss = '';
 let currentFov = 75;
+const tmpColdAmbient = new THREE.Color(0x527a88);
+const tmpColdFog = new THREE.Color(0x0c161d);
 const viewerPosVec = new THREE.Vector3();
 
 function animate(now: number): void {
@@ -2454,6 +2456,7 @@ function animate(now: number): void {
           attacking: p.knifeSwingUntil > serverTime,
           casting: p.teleportPendingUntil > serverTime,
           isLocal,
+          viewerDist: gDist,
         });
       } else {
         const ghostFrozenNow = Boolean(latestRoom.players.some((g) => g.role === 'ghost' && g.frozenUntil > serverTime));
@@ -3069,8 +3072,22 @@ function animate(now: number): void {
 
     if (role === 'survivor') {
       const mobileLight = isCoarsePointer();
+      const proxCold = distToGhost < 14 ? Math.min(1, (14 - distToGhost) / 8) : 0;
       ambient.color.setHex(activePreset.hemiSky);
-      ambient.intensity = mobileLight ? 0.36 : 0.26;
+      if (proxCold > 0.02) ambient.color.lerp(tmpColdAmbient, proxCold * 0.45);
+      ambient.intensity = mobileLight ? 0.42 : 0.30;
+
+      // Subtle camera micro-tremor when Ghost is dangerously close (< 6m)
+      if (distToGhost < 6 && !isFrozen) {
+        const shake = ((6 - distToGhost) / 6) * 0.016;
+        camera.position.x += Math.sin(timeSec * 37.0) * shake;
+        camera.position.y += Math.cos(timeSec * 43.0) * shake * 0.7;
+      }
+
+      // Colder steel-blue fog shift as Ghost closes in
+      if (proxCold > 0.02) {
+        ghostFog.color.lerp(tmpColdFog, proxCold * 0.42);
+      }
 
       // Physically scaled torch beam so corridors, stairs, keys, lockers & blood pools are crystal clear
       flashlight.color.setHex(0xfff1d8);
@@ -3078,13 +3095,13 @@ function animate(now: number): void {
       flashlight.angle = 0.62;
       flashlight.penumbra = 0.58;
       flashlight.decay = 1.35;
-      const baseBeam = mobileLight ? 205 : 175;
+      const baseBeam = mobileLight ? 210 : 180;
       flashlight.intensity = flashlightEnabled ? baseBeam + Math.sin(now * 0.031) * 10 : 0;
       flashlight.castShadow = flashlightEnabled && gfxTier !== 'low';
       playerGlow.color.setHex(0xfff1d8);
       playerGlow.position.set(viewerX, viewerY + 1.48, viewerZ);
-      playerGlow.intensity = flashlightEnabled ? (mobileLight ? 6.0 : 4.5) : (mobileLight ? 1.4 : 0.85);
-      playerGlow.distance = mobileLight ? 8.2 : 6.8;
+      playerGlow.intensity = flashlightEnabled ? (mobileLight ? 6.2 : 4.8) : (mobileLight ? 1.55 : 0.95);
+      playerGlow.distance = mobileLight ? 8.5 : 7.0;
       playerGlow.decay = 1.6;
     } else {
       // Crisp eerie hunter night-vision for Ghost (keeps floor transition tint while staying clearly readable!)
@@ -3121,10 +3138,14 @@ function animate(now: number): void {
   else if (isInvisible) nextVig = 'veil';
   else if (role === 'ghost' && ghostAntiGravNow) nextVig = 'ag';
   else if (humStrength > 0.15) nextVig = 'ag_near';
+  else if (isActiveSurvivorInView && distToGhost < 14) nextVig = 'terror';
 
   if (nextVig !== lastVignetteCss) {
     lastVignetteCss = nextVig;
     if (nextVig === '0') { statusVignette.style.opacity = '0'; }
+    else if (nextVig === 'terror') {
+      statusVignette.style.background = 'radial-gradient(circle,transparent 48%,rgba(127,29,29,0.28) 84%,rgba(69,10,10,0.62) 100%)';
+    }
     else if (nextVig === 'ice') {
       statusVignette.style.opacity = '0.85';
       statusVignette.style.background = 'radial-gradient(circle,transparent 35%,rgba(56,189,248,0.48) 80%,rgba(2,132,199,0.75) 100%)';
@@ -3141,6 +3162,15 @@ function animate(now: number): void {
       statusVignette.style.opacity = nextVig === 'ag' ? '0.38' : '0.42';
       statusVignette.style.background = 'radial-gradient(circle,transparent 52%,rgba(126,34,206,0.3) 84%,rgba(153,27,27,0.46) 100%)';
     }
+  }
+  if (nextVig === 'terror') {
+    const closeness = Math.max(0, Math.min(1, (14 - distToGhost) / 10));
+    const beatRate = 1.05 + closeness * 1.15;
+    const phase = (timeSec * beatRate) % 1.0;
+    const lub = Math.exp(-Math.pow((phase - 0.14) / 0.06, 2));
+    const dub = Math.exp(-Math.pow((phase - 0.30) / 0.055, 2)) * 0.72;
+    const op = (0.14 + closeness * 0.34) + (lub + dub) * (0.16 + closeness * 0.28);
+    statusVignette.style.opacity = Math.min(0.86, op).toFixed(3);
   }
 
   // Server / Solo Notice Banner (private per-player ability notices never leak to other players!)

@@ -69,6 +69,7 @@ export interface AnimationOptions {
   isLocal?: boolean;
   attacking?: boolean;
   casting?: boolean;
+  viewerDist?: number;
 }
 
 export interface CharacterRig {
@@ -589,11 +590,33 @@ export function createNunGhostRig(): CharacterRig {
     side: THREE.DoubleSide,
     transparent: true,
     opacity: 0.4,
+    depthWrite: false,
   });
-  const aura = new THREE.Mesh(new THREE.RingGeometry(0.68, 0.86, 24), auraMat);
+  const aura = new THREE.Mesh(new THREE.RingGeometry(0.68, 0.88, 24), auraMat);
   aura.rotation.x = -Math.PI / 2;
   aura.position.y = 0.03;
   group.add(aura);
+
+  // Dark soft ground-shadow/mist disc so Ghost never blends into dark floor tiles or stairwells
+  const mistMat = new THREE.MeshBasicMaterial({
+    color: 0x050709,
+    transparent: true,
+    opacity: 0.58,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const groundMist = new THREE.Mesh(new THREE.CircleGeometry(0.76, 20), mistMat);
+  groundMist.rotation.x = -Math.PI / 2;
+  groundMist.position.y = 0.02;
+  group.add(groundMist);
+
+  // Shared per-rig Fresnel rim uniforms for eerie pale bone-white/sickly-teal silhouette readability
+  const rimUniformColor = { value: new THREE.Color(0xdce8ff) };
+  const rimUniformIntensity = { value: 0.58 };
+  const rimBoneColor = new THREE.Color(0xdce8ff);
+  const rimSicklyColor = new THREE.Color(0x9ef0e6);
+  const rimFlashColor = new THREE.Color(0xe11d48);
+  const rimIceColor = new THREE.Color(0x7dd3fc);
 
   let disposed = false;
   let glbRoot: THREE.Object3D | null = null;
@@ -666,6 +689,34 @@ export function createNunGhostRig(): CharacterRig {
             lin.anisotropy = characterAnisotropyCap;
           }
         }
+        // Subtle eerie Fresnel rim highlight so The Pale Nun reads sharply in dark corridors & stairwells
+        cm.customProgramCacheKey = () => 'escape-room-nun-rim-v1';
+        cm.onBeforeCompile = (shader) => {
+          shader.uniforms.uNunRimColor = rimUniformColor;
+          shader.uniforms.uNunRimIntensity = rimUniformIntensity;
+          shader.vertexShader = shader.vertexShader
+            .replace(
+              '#include <common>',
+              '#include <common>\nvarying vec3 vNunWorldPos;\nvarying vec3 vNunWorldNormal;'
+            )
+            .replace(
+              '#include <worldpos_vertex>',
+              '#include <worldpos_vertex>\nvNunWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvNunWorldNormal = normalize(mat3(modelMatrix) * objectNormal);'
+            );
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              '#include <common>\nuniform vec3 uNunRimColor;\nuniform float uNunRimIntensity;\nvarying vec3 vNunWorldPos;\nvarying vec3 vNunWorldNormal;'
+            )
+            .replace(
+              '#include <dithering_fragment>',
+              `vec3 nunV = normalize(cameraPosition - vNunWorldPos);
+               float nunRim = pow(1.0 - max(dot(normalize(vNunWorldNormal), nunV), 0.0), 2.35);
+               gl_FragColor.rgb += uNunRimColor * clamp(nunRim * uNunRimIntensity, 0.0, 0.92);
+               #include <dithering_fragment>`
+            );
+        };
+        cm.needsUpdate = true;
         glbMaterials.push(cm);
         return cm;
       });
@@ -759,6 +810,24 @@ export function createNunGhostRig(): CharacterRig {
 
       bodyPivot.position.x = isFlashHit && !isFrozen ? Math.sin(timeSec * 72.0) * 0.022 : 0;
 
+      // Close-range terror state: intensify pale bone-white/sickly-teal rim & mist within 14m (stronger inside 6m)
+      const vDist = opts?.viewerDist ?? 99;
+      const terror = vDist < 14 ? Math.min(1, Math.max(0, (14 - vDist) / 8)) : 0;
+      if (isFrozen) {
+        rimUniformColor.value.copy(rimIceColor);
+        rimUniformIntensity.value = 0.95;
+      } else if (isFlashHit) {
+        rimUniformColor.value.copy(rimFlashColor);
+        rimUniformIntensity.value = 1.15;
+      } else {
+        const flicker = terror > 0.25 ? (0.88 + Math.sin(timeSec * 11.5) * 0.12) : 1.0;
+        rimUniformColor.value.copy(rimBoneColor).lerp(rimSicklyColor, terror * 0.72);
+        rimUniformIntensity.value = (0.58 + terror * 0.62) * flicker;
+      }
+      mistMat.opacity = 0.52 + terror * 0.26;
+      const mistScale = 1 + terror * 0.22 + Math.sin(timeSec * 3.0) * 0.05;
+      groundMist.scale.set(mistScale, mistScale, 1);
+
       for (const m of glbMaterials) {
         const sm = m as THREE.MeshStandardMaterial;
         if (isFrozen) {
@@ -771,8 +840,9 @@ export function createNunGhostRig(): CharacterRig {
           sm.emissive?.setHex(0x450a0a);
           sm.emissiveIntensity = 0.25;
         } else {
-          sm.emissive?.setHex(0x000000);
-          sm.emissiveIntensity = 0;
+          // Faint baseline bone/eye-socket separation so dark robes never flatten into pure black
+          sm.emissive?.setHex(terror > 0.35 ? 0x101c1c : 0x0b0e14);
+          sm.emissiveIntensity = 0.18 + terror * 0.16;
         }
       }
 
@@ -793,6 +863,8 @@ export function createNunGhostRig(): CharacterRig {
       (smoke.points.material as THREE.Material).dispose();
       aura.geometry.dispose();
       auraMat.dispose();
+      groundMist.geometry.dispose();
+      mistMat.dispose();
     },
   };
 }
