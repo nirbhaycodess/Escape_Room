@@ -40,6 +40,7 @@ export class MatchClient {
   private onError: (message: string) => void;
   private onReset?: () => void;
   private onEvent?: (event: HighPriorityEvent) => void;
+  private onPing?: (pingMs: number) => void;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private destroyed = false;
@@ -52,6 +53,7 @@ export class MatchClient {
     onError: (message: string) => void,
     onReset?: () => void,
     onEvent?: (event: HighPriorityEvent) => void,
+    onPing?: (pingMs: number) => void,
   ) {
     this.url = normalizeWebSocketUrl(url);
     this.onUpdate = onUpdate;
@@ -59,6 +61,7 @@ export class MatchClient {
     this.onError = onError;
     this.onReset = onReset;
     this.onEvent = onEvent;
+    this.onPing = onPing;
     this.connect();
 
     // 10s PING/PONG heartbeat measures live RTT pingMs & keeps free-tier hosts awake
@@ -177,6 +180,7 @@ export class MatchClient {
         const rtt = performance.now() - msg.t;
         if (Number.isFinite(rtt) && rtt >= 0 && rtt < 10_000) {
           this.pingMs = Math.round(rtt);
+          this.onPing?.(this.pingMs);
         }
       } else if (msg.type === 'EVENT') {
         this.onEvent?.(msg.event);

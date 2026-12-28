@@ -1141,92 +1141,225 @@ renderer.domElement.addEventListener('mousedown', (e) => {
   }
 });
 
-// ---- Shared Rules, Win Conditions & Character Abilities Briefing ----
-const GUIDE_HTML = `
-  <div class="er-guide-grid two">
-    <div class="er-guide-box ghost">
-      <h4>Ghost Win Condition — The Pale Nun (nun_phantom)</h4>
-      <ul class="er-guide-list">
-        <li>Eliminate <strong>all 4 Survivors</strong> (<strong>0</strong> alive, <strong>0</strong> escaped).</li>
-        <li><strong>No radar or mini-map</strong> — hunt using sightlines, footsteps, doors, and audio cues.</li>
-      </ul>
-    </div>
-    <div class="er-guide-box surv">
-      <h4>Survivors Win Condition</h4>
-      <ul class="er-guide-list">
-        <li>Find the <strong>1 randomized hidden key</strong> across Floors <strong>0–4</strong>.</li>
-        <li>Unlock the <strong>1 randomized hidden escape door</strong> and step out to escape.</li>
-        <li>When <strong>&ge; 1</strong> escapes and no unescaped living Survivors remain (or the exit timer ends with <strong>&ge; 1</strong> escaper), Survivors win. Rush out together once unlocked!</li>
-      </ul>
+// ---- Live 3D Lobby Atmosphere (drifting dust motes + flickering foyer sconce) ----
+const lobbyDustCount = 90;
+const lobbyDustGeo = new THREE.BufferGeometry();
+const lobbyDustPos = new Float32Array(lobbyDustCount * 3);
+const lobbyDustBase = new Float32Array(lobbyDustCount * 3);
+for (let i = 0; i < lobbyDustCount; i++) {
+  const bx = (Math.random() - 0.5) * 14;
+  const by = 0.6 + Math.random() * 4.2;
+  const bz = -4 + Math.random() * 18;
+  lobbyDustBase[i * 3] = bx;
+  lobbyDustBase[i * 3 + 1] = by;
+  lobbyDustBase[i * 3 + 2] = bz;
+  lobbyDustPos[i * 3] = bx;
+  lobbyDustPos[i * 3 + 1] = by;
+  lobbyDustPos[i * 3 + 2] = bz;
+}
+lobbyDustGeo.setAttribute('position', new THREE.BufferAttribute(lobbyDustPos, 3));
+const lobbyDustMat = new THREE.PointsMaterial({
+  color: 0xd8d0c4,
+  size: 0.06,
+  transparent: true,
+  opacity: 0.48,
+  depthWrite: false,
+});
+const lobbyDust = new THREE.Points(lobbyDustGeo, lobbyDustMat);
+scene.add(lobbyDust);
+
+const lobbySconce = new THREE.PointLight(0xffa45b, 16, 22, 1.45);
+lobbySconce.position.set(2.8, 2.7, 7.6);
+scene.add(lobbySconce);
+
+// ---- Shared Tabbed Codex (Win Conditions | Ghost Kit | Survivor Kits) ----
+const buildCodexHTML = (prefix: string) => `
+  <div class="er-codex-tabs" role="tablist">
+    <button type="button" role="tab" class="er-codex-tab active" data-tab="win" aria-controls="${prefix}-win">Win Rules</button>
+    <button type="button" role="tab" class="er-codex-tab" data-tab="ghost" aria-controls="${prefix}-ghost">Ghost Kit</button>
+    <button type="button" role="tab" class="er-codex-tab" data-tab="surv" aria-controls="${prefix}-surv">Survivors</button>
+  </div>
+  <div id="${prefix}-win" class="er-codex-pane active" role="tabpanel">
+    <div class="er-guide-grid two">
+      <div class="er-guide-box ghost">
+        <h4>The Pale Nun (nun_phantom)</h4>
+        <ul class="er-guide-list">
+          <li>Eliminate all <strong>4 Survivors</strong> (<strong>0</strong> alive, <strong>0</strong> escaped).</li>
+          <li><strong>25 HP</strong> per Relic Cross hit (<strong>4 hits</strong> = kill).</li>
+          <li><strong>1.5&times; speed</strong>, strictly <strong>no mini-map</strong> or radar.</li>
+        </ul>
+      </div>
+      <div class="er-guide-box surv">
+        <h4>Survivors (4v1 Escape)</h4>
+        <ul class="er-guide-list">
+          <li>Find the <strong>1 randomized hidden key</strong> across Floors <strong>0–4</strong>.</li>
+          <li>Unlock the <strong>1 randomized hidden escape door</strong> and escape together.</li>
+          <li><strong>&ge; 1</strong> escaper with no unescaped living Survivors left (or exit timer ends with <strong>&ge; 1</strong> escaper) wins.</li>
+        </ul>
+      </div>
     </div>
   </div>
-  <div class="er-guide-grid two">
+  <div id="${prefix}-ghost" class="er-codex-pane" role="tabpanel">
     <div class="er-guide-box ghost">
-      <h4>Ghost Abilities (nun_phantom)</h4>
+      <h4>The Pale Nun — Gothic Relic Cross Kit</h4>
       <ul class="er-guide-list">
-        <li><strong>Relic Cross Strike</strong> (<span class="er-keycap">LMB</span>): <strong>1.5&times; speed</strong>, <strong>25 HP</strong> damage/hit (<strong>4 hits</strong> to kill). Deals <strong>0 HP</strong> to Decoy Replicas.</li>
-        <li><strong>Survivor Teleport</strong> (<span class="er-keycap">1</span>): Strictly <strong>2 charges per match</strong> (no recharge). Lands 2m from the nearest living Survivor.</li>
-        <li><strong>Hypnotize Survivor</strong> (<span class="er-keycap">2</span>): Strictly <strong>2 charges per match</strong> (no recharge). Disorients a visible living Survivor for 10s.</li>
+        <li><strong>Relic Cross Strike</strong> (<span class="er-keycap">LMB</span>): Heavy Gothic flared-tip cross melee (<strong>25 HP</strong> damage; <strong>0 HP</strong> vs. Decoy Replicas).</li>
+        <li><strong>Survivor Teleport</strong> (<span class="er-keycap">1</span>): Strictly <strong>2/2 charges per match</strong> (no recharge). Instant warp near a living Survivor.</li>
+        <li><strong>Hypnotize Survivor</strong> (<span class="er-keycap">2</span>): Strictly <strong>2/2 charges per match</strong> (no recharge). Trance lock on a visible living Survivor (10s).</li>
         <li><strong>Doors / Lockers</strong> (<span class="er-keycap">F</span>): Open doors or inspect hiding spots.</li>
       </ul>
     </div>
+  </div>
+  <div id="${prefix}-surv" class="er-codex-pane" role="tabpanel">
     <div class="er-guide-box surv">
-      <h4>Survivor Abilities &amp; Controls</h4>
+      <h4>Decoy Replica &amp; Controls</h4>
       <ul class="er-guide-list">
-        <li><strong>Decoy Replica</strong> (<span class="er-keycap">3</span> / <span class="er-keycap">R</span>): Spawns a hologram clone of your exact rig at your spot for <strong>2 min (120s)</strong> to confuse the Ghost.</li>
-        <li><strong>Medic / Healer Angel</strong> (<span class="er-keycap">E</span>): +35 HP aura heal for self &amp; nearby teammates (requires 50 &le; HP &lt; 100).</li>
-        <li><strong>Veil / Shinobi</strong> (<span class="er-keycap">E</span>): Invisibility + hidden flashlight for 10s (3 uses, 30s cd, Ghost nearby).</li>
-        <li><strong>Warden / Cryo Robo-Cat</strong> (<span class="er-keycap">E</span>): Freeze Ghost in sightline for 10s (3 uses, 30s cd).</li>
-        <li><strong>Tracker / Pirate</strong> (Passive): Live Ghost marker &amp; floor cue (<strong>F0–F4</strong>) on the Survivor squad map.</li>
-        <li><strong>Anti-Gravity Hover</strong>: Smooth vertical hover/traversal in Explore Noclip (<span class="er-keycap">Space</span> / <span class="er-keycap">C</span>) &amp; vertical phases.</li>
-        <li><strong>Hide / Key / Door</strong> (<span class="er-keycap">F</span>) &bull; <strong>Flashlight</strong> (<span class="er-keycap">T</span>).</li>
+        <li><strong>Decoy Replica</strong> (<span class="er-keycap">3</span> / <span class="er-keycap">R</span>): Spawns an exact hologram clone of your rig at your spot for <strong>2:00 (120s)</strong> to fool The Pale Nun.</li>
+        <li><strong>Hide / Key / Door</strong> (<span class="er-keycap">F</span>) &bull; <strong>Flashlight</strong> (<span class="er-keycap">T</span>) &bull; <strong>Sprint</strong> (<span class="er-keycap">Shift</span>).</li>
       </ul>
+    </div>
+    <div class="er-guide-grid two">
+      <div class="er-guide-box surv">
+        <h4>Active Class Kits (E)</h4>
+        <ul class="er-guide-list">
+          <li><strong>Medic:</strong> +35 HP aura heal (50 &le; HP &lt; 100).</li>
+          <li><strong>Veil:</strong> 10s invisibility (3 uses, 30s cd, Ghost nearby).</li>
+          <li><strong>Cryo / Warden:</strong> 10s Ghost freeze in sightline (3 uses, 30s cd).</li>
+        </ul>
+      </div>
+      <div class="er-guide-box">
+        <h4>Passive &amp; Vertical</h4>
+        <ul class="er-guide-list">
+          <li><strong>Tracker:</strong> Always-on Ghost marker &amp; floor cue (<strong>F0–F4</strong>) on Survivor radar.</li>
+          <li><strong>Anti-Gravity:</strong> Smooth vertical hover/flight phases (<span class="er-keycap">Space</span> / <span class="er-keycap">C</span> in Explore Noclip).</li>
+        </ul>
+      </div>
     </div>
   </div>`;
 
-// ---- UI Elements (Responsive across Phone, Tablet & Desktop) ----
+const wireCodexTabs = (root: HTMLElement) => {
+  root.addEventListener('click', (e) => {
+    const tab = (e.target as HTMLElement).closest('button.er-codex-tab') as HTMLButtonElement | null;
+    if (!tab) return;
+    const key = tab.dataset.tab;
+    const scope = tab.closest('.er-codex-body, .er-guide-modal') as HTMLElement | null;
+    if (!scope || !key) return;
+    scope.querySelectorAll<HTMLButtonElement>('.er-codex-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn === tab);
+      btn.setAttribute('aria-selected', btn === tab ? 'true' : 'false');
+    });
+    scope.querySelectorAll<HTMLElement>('.er-codex-pane').forEach((pane) => {
+      pane.classList.toggle('active', pane.id.endsWith(`-${key}`));
+    });
+  });
+};
+
+const RANDOM_CALLSIGNS = [
+  'AshWalker', 'Vesper', 'Marrow', 'Lantern', 'Nocturne',
+  'Sable', 'Rook', 'Wraith7', 'Cinder', 'Hollow',
+  'GrimBell', 'PaleVeil', 'Cryptic', 'Dusk', 'Candle', 'Shade',
+];
+
+// ---- Gothic Two-Column Home & Multiplayer Room Lobby ----
 const lobby = document.createElement('div');
 lobby.className = 'er-lobby';
 lobby.innerHTML = `
-  <form id="createJoin" class="er-lobby-card">
-    <strong style="letter-spacing:.1em;font-size:15px;color:#d6ece6">ESCAPE ROOM — 4v1</strong>
-    <small style="color:#8fb0a9;line-height:1.35">5-Floor Haunted Mansion &bull; 2–5 Players &bull; Roles &amp; Kits Assigned Randomly</small>
-    <input name="name" placeholder="Your display name" maxlength="16" required autocomplete="off" enterkeyhint="next">
-    <input name="code" placeholder="4-letter room code (to join)" maxlength="4" autocomplete="off" autocapitalize="characters" enterkeyhint="go" style="text-transform:uppercase;letter-spacing:.16em">
-    <button type="submit" name="action" value="create" style="padding:10px;background:#0f766e;color:#fff;border:0;border-radius:6px;cursor:pointer">Create Lobby</button>
-    <button type="submit" name="action" value="join" style="padding:10px;background:#1e293b;color:#f1f5f9;border:1px solid #475569;border-radius:6px;cursor:pointer">Join Lobby</button>
-    <button type="button" id="exploreSolo" style="padding:9px;background:transparent;color:#99f6e4;border:1px dashed #35524f;border-radius:6px;cursor:pointer">Offline Map Explore (Solo 5-Floor)</button>
-    <details class="er-guide-details">
-      <summary class="er-guide-summary">How to Play &amp; Abilities</summary>
-      <div class="er-guide-body">${GUIDE_HTML}</div>
-    </details>
-    <small id="connectionStatus" role="status" style="color:#cbd5e1">Connecting to the game server…</small>
-    <button type="button" id="retry" style="display:none;padding:8px;background:#7c2d12;color:#fff;border:0;border-radius:6px;cursor:pointer">Wake Server / Reconnect</button>
-  </form>
-  <section id="roomView" class="er-lobby-card" style="display:none">
-    <div style="display:flex;justify-content:space-between;align-items:center">
-      <strong style="letter-spacing:.08em;font-size:15px;color:#d6ece6">ROOM LOBBY</strong>
-      <small id="playerCount" style="color:#99f6e4;font-weight:bold">0/5</small>
-    </div>
-    <div style="display:flex;align-items:center;gap:8px;padding:10px 12px;background:#091110;border:1px solid #2b4a46;border-radius:6px">
-      <div style="flex:1">
-        <div style="font-size:10px;color:#8fb0a9;letter-spacing:.08em">ROOM CODE</div>
-        <b id="roomCode" style="color:#5eead4;font-size:22px;letter-spacing:.22em"></b>
+  <div class="er-lobby-shell">
+    <header class="er-lobby-header">
+      <div class="er-brand">
+        <div class="er-title-row">
+          <h1 class="er-title">ESCAPE ROOM</h1>
+          <span class="er-mode-badge">4v1 &bull; 5 FLOORS</span>
+        </div>
+        <span class="er-subtitle">Haunted Mansion &bull; 2–5 Players &bull; Random Role &amp; Kit Deal</span>
       </div>
-      <button type="button" id="copyCode" style="padding:8px 12px;background:#134e4a;color:#ccfbf1;border:1px solid #2dd4bf;border-radius:6px;cursor:pointer;font-size:11px">Copy Code</button>
+      <div id="connPill" class="er-conn-pill" role="status">
+        <span class="er-conn-dot" aria-hidden="true"></span>
+        <span id="connPillText">Connecting…</span>
+      </div>
+    </header>
+
+    <div class="er-lobby-grid">
+      <div style="display:grid;gap:12px;min-width:0">
+        <form id="createJoin" class="er-lobby-card">
+          <div class="er-card-title">
+            <span>ENTER THE MANSION</span>
+            <span style="font-family:Inter,sans-serif;font-size:10px;color:#9b968e;letter-spacing:.08em">ONLINE / SOLO</span>
+          </div>
+          <label class="er-field-label">
+            Your Callsign
+            <div class="er-input-row">
+              <input name="name" id="nameInput" placeholder="Enter display name" maxlength="16" required autocomplete="off" enterkeyhint="next">
+              <button type="button" id="randomName" class="er-dice-btn" title="Random callsign" aria-label="Generate random callsign">&#127922;</button>
+            </div>
+          </label>
+          <button type="submit" name="action" value="create" class="er-btn-primary">Create Online Room</button>
+          <div class="er-divider">or join a friend</div>
+          <div class="er-input-row">
+            <input name="code" placeholder="CODE (e.g. A7X9)" maxlength="4" autocomplete="off" autocapitalize="characters" enterkeyhint="go" style="text-transform:uppercase;letter-spacing:.2em;font-family:ui-monospace,monospace">
+            <button type="submit" name="action" value="join" class="er-btn-join">Join</button>
+          </div>
+          <button type="button" id="exploreSolo" class="er-btn-explore">
+            <span>Offline 5-Floor Map Explore</span>
+            <small>SOLO &bull; NO GHOST AI &bull; NO COMBAT</small>
+          </button>
+          <div id="connectionStatus" class="er-conn-note" role="status">Connecting to the game server…</div>
+          <button type="button" id="retry" class="er-btn-retry" style="display:none">Wake Server / Reconnect</button>
+        </form>
+
+        <section id="roomView" class="er-lobby-card" style="display:none">
+          <div class="er-card-title">
+            <span>ROOM LOBBY</span>
+            <small id="playerCount" style="font-family:Inter,sans-serif;color:#7dd3fc;font-weight:700;font-size:12px">0/5</small>
+          </div>
+          <div class="er-room-code-banner">
+            <div>
+              <span class="er-room-code-label">SHARE ROOM CODE</span>
+              <b id="roomCode" class="er-room-code-val">#----</b>
+            </div>
+            <button type="button" id="copyCode" class="er-copy-btn">Copy Code</button>
+          </div>
+          <div id="lobbyStatus" class="er-roster-status" role="status">Waiting for players… 0/5</div>
+          <ul id="playerList" class="er-roster-grid"></ul>
+          <div class="er-kit-pool">
+            <div style="font-weight:700;color:#d6d3cd;letter-spacing:.05em">Randomized on Start Match (roles hidden in lobby)</div>
+            <div class="er-kit-chips">
+              <span class="er-kit-chip">Medic</span>
+              <span class="er-kit-chip">Veil</span>
+              <span class="er-kit-chip">Cryo</span>
+              <span class="er-kit-chip">Tracker</span>
+              <span class="er-kit-chip ghost">Locked Ghost: The Pale Nun (Relic Cross)</span>
+            </div>
+          </div>
+          <small id="waitHostNote" style="display:none;color:#9b968e;text-align:center">Waiting for host to start the match…</small>
+          <div id="roomConnectionStatus" class="er-conn-note" role="status"></div>
+          <button type="button" id="start" class="er-btn-primary">Start Match (2–5 Players)</button>
+          <button type="button" id="retryRoom" class="er-btn-retry" style="display:none">Wake Server / Reconnect</button>
+        </section>
+      </div>
+
+      <aside class="er-codex-card">
+        <details id="codexDetails" class="er-codex-details" ${window.innerWidth >= 860 ? 'open' : ''}>
+          <summary class="er-codex-summary">CODEX &bull; WIN RULES &amp; ABILITIES</summary>
+          <div class="er-codex-body">${buildCodexHTML('lobby-codex')}</div>
+        </details>
+      </aside>
     </div>
-    <div id="lobbyStatus" role="status" style="padding:7px 10px;border-radius:6px;font-size:12px;background:#0c1717;border:1px solid #334155;color:#fbbf24">Waiting for at least 2 players...</div>
-    <ul id="playerList" style="list-style:none;margin:0;padding:0;display:grid;gap:6px;max-height:28vh;overflow-y:auto"></ul>
-    <details class="er-guide-details">
-      <summary class="er-guide-summary">How to Play &amp; Abilities</summary>
-      <div class="er-guide-body">${GUIDE_HTML}</div>
-    </details>
-    <small id="waitHostNote" style="display:none;color:#94a3b8;text-align:center">Waiting for host to start the match...</small>
-    <small id="roomConnectionStatus" role="status" style="color:#cbd5e1"></small>
-    <button type="button" id="start" style="padding:10px;background:#dc2626;color:#fff;border:0;border-radius:6px;cursor:pointer">Start Match</button>
-    <button type="button" id="retryRoom" style="display:none;padding:8px;background:#7c2d12;color:#fff;border:0;border-radius:6px;cursor:pointer">Wake Server / Reconnect</button>
-  </section>`;
+  </div>`;
 document.body.appendChild(lobby);
+wireCodexTabs(lobby);
+
+const copyToast = document.createElement('div');
+copyToast.className = 'er-copy-toast';
+copyToast.textContent = 'Copied room code!';
+document.body.appendChild(copyToast);
+let copyToastTimer: ReturnType<typeof setTimeout> | null = null;
+const showCopyToast = (msg = 'Copied!') => {
+  copyToast.textContent = msg;
+  copyToast.classList.add('show');
+  if (copyToastTimer) clearTimeout(copyToastTimer);
+  copyToastTimer = setTimeout(() => copyToast.classList.remove('show'), 1600);
+};
 
 // Non-blocking in-game '?' How to Play & Abilities modal
 const guideBackdrop = document.createElement('div');
@@ -1237,12 +1370,13 @@ guideBackdrop.setAttribute('aria-label', 'How to Play and Abilities');
 guideBackdrop.innerHTML = `
   <div class="er-guide-modal">
     <div class="er-guide-modal-head">
-      <strong>HOW TO PLAY &amp; ABILITIES</strong>
+      <strong>CODEX &bull; WIN RULES &amp; ABILITIES</strong>
       <button type="button" class="er-guide-close" aria-label="Close guide">&times;</button>
     </div>
-    ${GUIDE_HTML}
+    ${buildCodexHTML('modal-codex')}
   </div>`;
 document.body.appendChild(guideBackdrop);
+wireCodexTabs(guideBackdrop);
 const closeGuideModal = () => guideBackdrop.classList.remove('open');
 const toggleGuideModal = () => {
   const willOpen = !guideBackdrop.classList.contains('open');
@@ -1259,15 +1393,18 @@ guideBackdrop.addEventListener('click', (e) => {
   if (e.target === guideBackdrop) closeGuideModal();
 });
 
-// Keep lobby unclipped when mobile virtual keyboard opens/closes
+// Keep lobby unclipped & compact when mobile virtual keyboard opens/closes
 const syncVisualViewport = () => {
   const vv = window.visualViewport;
   if (vv) {
     lobby.style.height = `${vv.height}px`;
     lobby.style.top = `${vv.offsetTop}px`;
+    const kbOpen = isCoarsePointer() && vv.height < window.screen.height * 0.68 && vv.height < 520;
+    lobby.classList.toggle('er-kb-open', kbOpen);
   } else {
     lobby.style.height = '100dvh';
     lobby.style.top = '0px';
+    lobby.classList.remove('er-kb-open');
   }
 };
 window.visualViewport?.addEventListener('resize', syncVisualViewport);
@@ -2143,12 +2280,43 @@ function updateStartButtonState(): void {
   startButton.style.cursor = startButton.disabled ? 'not-allowed' : 'pointer';
 }
 
+const connPill = lobby.querySelector('#connPill') as HTMLElement;
+const connPillText = lobby.querySelector('#connPillText') as HTMLElement;
+const randomNameBtn = lobby.querySelector('#randomName') as HTMLButtonElement;
+const nameInput = lobby.querySelector('#nameInput') as HTMLInputElement;
+let lastConnState: 'connecting' | 'connected' | 'disconnected' = 'connecting';
+
+function updateConnPill(): void {
+  connPill.classList.toggle('connected', lastConnState === 'connected');
+  connPill.classList.toggle('disconnected', lastConnState === 'disconnected');
+  if (lastConnState === 'connected') {
+    connPillText.textContent = network?.pingMs !== null && network?.pingMs !== undefined
+      ? `Connected • ${network.pingMs}ms`
+      : 'Connected';
+  } else if (lastConnState === 'connecting') {
+    connPillText.textContent = 'Connecting…';
+  } else {
+    connPillText.textContent = 'Offline';
+  }
+}
+
+randomNameBtn.addEventListener('click', () => {
+  const pick = RANDOM_CALLSIGNS[Math.floor(Math.random() * RANDOM_CALLSIGNS.length)];
+  nameInput.value = pick;
+  nameInput.focus();
+});
+
 copyCodeButton.addEventListener('click', () => {
   const code = latestRoom?.code ?? '';
   if (!code) return;
   const markCopied = () => {
     copyCodeButton.textContent = 'Copied!';
-    setTimeout(() => { copyCodeButton.textContent = 'Copy Code'; }, 1500);
+    copyCodeButton.classList.add('copied');
+    showCopyToast(`Copied #${code}!`);
+    setTimeout(() => {
+      copyCodeButton.textContent = 'Copy Code';
+      copyCodeButton.classList.remove('copied');
+    }, 1500);
   };
   if (navigator.clipboard?.writeText) {
     navigator.clipboard.writeText(code).then(markCopied).catch(() => {
@@ -2241,51 +2409,63 @@ network = new MatchClient(
     }
     createJoin.style.display = 'none';
     roomView.style.display = 'grid';
-    (lobby.querySelector('#roomCode') as HTMLElement).textContent = room.code;
+    (lobby.querySelector('#roomCode') as HTMLElement).textContent = `#${room.code}`;
     (lobby.querySelector('#playerCount') as HTMLElement).textContent = `${room.players.length}/5 players`;
 
     const ready = room.players.length >= 2;
     lobbyStatus.textContent = ready
-      ? 'Ready to start — roles & kits assign randomly!'
-      : 'Waiting for at least 2 players...';
-    lobbyStatus.style.color = ready ? '#5eead4' : '#fbbf24';
-    lobbyStatus.style.borderColor = ready ? '#0f766e' : '#92400e';
+      ? `Ready to start • ${room.players.length}/5 players (random role deal)`
+      : `Waiting for players… ${room.players.length}/5 (need 2+)`;
+    lobbyStatus.classList.toggle('ready', ready);
 
     const playerList = lobby.querySelector('#playerList') as HTMLUListElement;
-    playerList.replaceChildren(
-      ...room.players.map((p) => {
-        const item = document.createElement('li');
-        item.style.cssText =
-          'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;background:#091110;border:1px solid #263d3b;border-radius:5px;';
-        const nameWrap = document.createElement('span');
-        nameWrap.style.cssText = 'display:flex;align-items:center;gap:6px;color:#f1f5f9;font-weight:600;';
-        nameWrap.textContent = p.id === network.playerId ? `${p.name} (You)` : p.name;
-        if (p.id === room.hostId) {
-          const hostBadge = document.createElement('span');
-          hostBadge.textContent = 'HOST';
-          hostBadge.style.cssText =
-            'padding:1px 5px;border-radius:3px;background:#0f766e;color:#ccfbf1;font-size:10px;font-weight:700;letter-spacing:.06em;';
-          nameWrap.appendChild(hostBadge);
-        }
-        const statusBadge = document.createElement('span');
-        if (room.phase === 'LOBBY' || !p.role) {
-          statusBadge.textContent = 'UNASSIGNED';
-          statusBadge.style.cssText = 'font-size:10px;color:#64748b;letter-spacing:.06em;';
-        } else if (p.role === 'ghost') {
-          statusBadge.textContent = 'GHOST';
-          statusBadge.style.cssText = 'font-size:10px;color:#fb7185;font-weight:700;letter-spacing:.06em;';
-        } else {
-          statusBadge.textContent = p.survivorClass ? p.survivorClass.toUpperCase() : 'SURVIVOR';
-          statusBadge.style.cssText = 'font-size:10px;color:#5eead4;font-weight:700;letter-spacing:.06em;';
-        }
-        item.append(nameWrap, statusBadge);
-        return item;
-      })
-    );
+    const slotItems: HTMLLIElement[] = [];
+    for (let slot = 0; slot < 5; slot++) {
+      const p = room.players[slot];
+      const item = document.createElement('li');
+      if (!p) {
+        item.className = 'er-roster-slot empty';
+        item.innerHTML = `<span>Slot ${slot + 1} — Open</span><span style="font-size:10px;opacity:.7">${slot === 4 ? '4v1 CAP' : 'WAITING'}</span>`;
+        slotItems.push(item);
+        continue;
+      }
+      item.className = 'er-roster-slot';
+      const left = document.createElement('span');
+      left.className = 'er-slot-left';
+      const dot = document.createElement('span');
+      dot.className = 'er-slot-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'er-slot-name';
+      nameSpan.textContent = p.id === network.playerId ? `${p.name} (You)` : p.name;
+      left.append(dot, nameSpan);
+      if (p.id === room.hostId) {
+        const hostBadge = document.createElement('span');
+        hostBadge.className = 'er-host-badge';
+        hostBadge.textContent = '♛ HOST';
+        left.appendChild(hostBadge);
+      }
+      const badge = document.createElement('span');
+      if (room.phase === 'LOBBY' || !p.role) {
+        badge.className = 'er-role-badge hidden';
+        badge.textContent = 'RANDOM ROLE';
+      } else if (p.role === 'ghost') {
+        badge.className = 'er-role-badge ghost';
+        badge.textContent = 'THE PALE NUN';
+      } else {
+        badge.className = 'er-role-badge survivor';
+        badge.textContent = p.survivorClass ? p.survivorClass.toUpperCase() : 'SURVIVOR';
+      }
+      item.append(left, badge);
+      slotItems.push(item);
+    }
+    playerList.replaceChildren(...slotItems);
     updateStartButtonState();
   },
   (state, message) => {
     connected = state === 'connected';
+    lastConnState = state;
+    updateConnPill();
     connectionStatus.textContent = message;
     roomConnectionStatus.textContent = message;
     submitButtons.forEach((b) => { b.disabled = !connected; });
@@ -2314,6 +2494,9 @@ network = new MatchClient(
       else remoteOpenDoors.delete(ev.doorId);
       horrorAudio.playDoorSfx(ev.open);
     }
+  },
+  () => {
+    updateConnPill();
   }
 );
 
@@ -3262,7 +3445,32 @@ function animate(now: number): void {
   smoothedStairPitch = THREE.MathUtils.lerp(smoothedStairPitch, targetStairPitch, Math.min(1, dt * 7.5));
   const effectivePitch = THREE.MathUtils.clamp(viewerPitch + smoothedStairPitch, -1.25, 1.25);
 
-  if (activeSpot) {
+  const inLobbyBackdrop = appMode === 'LOBBY' || (Boolean(latestRoom) && latestRoom?.phase === 'LOBBY');
+  lobbyDust.visible = inLobbyBackdrop;
+  lobbySconce.visible = inLobbyBackdrop;
+  if (inLobbyBackdrop) {
+    // Slow atmospheric camera orbit through the dim Floor 0 foyer & grand staircase
+    const orbitX = Math.sin(timeSec * 0.16) * 2.4;
+    const orbitY = 1.95 + Math.sin(timeSec * 0.27) * 0.12;
+    const orbitZ = 11.4 - Math.cos(timeSec * 0.12) * 1.9;
+    if (currentFov !== 68) { currentFov = 68; camera.fov = 68; camera.updateProjectionMatrix(); }
+    camera.position.set(orbitX, orbitY, orbitZ);
+    camera.lookAt(Math.sin(timeSec * 0.08) * 1.2, 2.15, -1.6);
+    floorLightingRig.quality = gfxTier;
+    updateFloorLightingTransition(floorLightingRig, floorTransitionState, 0.5, dt);
+    lobbySconce.intensity = 14 + Math.sin(timeSec * 9.3) * 1.8 + Math.sin(timeSec * 23.1) * 0.9;
+    flashlight.intensity = 0;
+    flashlight.castShadow = false;
+    playerGlow.intensity = 0;
+    const posAttr = lobbyDustGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < lobbyDustCount; i++) {
+      const idx = i * 3;
+      posAttr.array[idx] = lobbyDustBase[idx] + Math.sin(timeSec * 0.35 + i) * 0.28;
+      posAttr.array[idx + 1] = lobbyDustBase[idx + 1] + Math.sin(timeSec * 0.22 + i * 1.7) * 0.22;
+      posAttr.array[idx + 2] = lobbyDustBase[idx + 2] + Math.cos(timeSec * 0.29 + i * 0.9) * 0.25;
+    }
+    posAttr.needsUpdate = true;
+  } else if (activeSpot) {
     const viewYaw = activeSpot.yaw + hiddenYawOffset;
     if (currentFov !== 58) { currentFov = 58; camera.fov = 58; camera.updateProjectionMatrix(); }
     camera.position.set(
