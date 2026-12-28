@@ -2148,11 +2148,55 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
     return g;
   }
 
-  const escapeDoorVisuals = new Map<string, { group: THREE.Group; panel: THREE.Mesh; shimmer: THREE.MeshBasicMaterial; portal: THREE.Mesh }>();
+  const escapeDoorVisuals = new Map<
+    string,
+    {
+      group: THREE.Group;
+      panel: THREE.Mesh;
+      shimmer: THREE.MeshBasicMaterial;
+      portal: THREE.Mesh;
+      light: THREE.PointLight;
+      floorRing: THREE.Mesh;
+      floorRingMat: THREE.MeshBasicMaterial;
+      signMat: THREE.MeshBasicMaterial;
+      signTex: THREE.CanvasTexture;
+      lastSignUnlocked: boolean;
+    }
+  >();
   const escPanelGeo = new THREE.BoxGeometry(2.1, 2.7, 0.22);
-  const escFrameGeo = new THREE.PlaneGeometry(2.3, 2.9);
+  const escFrameGeo = new THREE.PlaneGeometry(2.38, 2.98);
   const escPortalGeo = new THREE.PlaneGeometry(1.9, 2.55);
-  const escPortalMat = new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.72, side: THREE.DoubleSide });
+  const escPortalMat = new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.8, side: THREE.DoubleSide });
+  const escFloorRingGeo = new THREE.RingGeometry(0.95, 1.32, 32);
+  const escSignGeo = new THREE.PlaneGeometry(1.55, 0.42);
+  const escBorderGeoV = new THREE.BoxGeometry(0.12, 2.86, 0.14);
+  const escBorderGeoH = new THREE.BoxGeometry(2.34, 0.12, 0.14);
+  const escTrimMat = new THREE.MeshStandardMaterial({
+    color: 0x0f766e,
+    emissive: 0x10b981,
+    emissiveIntensity: 0.9,
+    roughness: 0.32,
+    metalness: 0.45,
+  });
+
+  function drawExitSignTexture(tex: THREE.CanvasTexture, unlocked: boolean): void {
+    const c = tex.image as HTMLCanvasElement;
+    const ctx = c.getContext('2d')!;
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.fillStyle = unlocked ? '#064e3b' : '#0b2220';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.strokeStyle = unlocked ? '#34d399' : '#2dd4bf';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(5, 5, c.width - 10, c.height - 10);
+    ctx.font = '900 58px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = unlocked ? '#34d399' : '#14b8a6';
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = unlocked ? '#d1fae5' : '#99f6e4';
+    ctx.fillText(unlocked ? 'ESCAPE!' : 'EXIT', c.width / 2, c.height / 2 + 2);
+    tex.needsUpdate = true;
+  }
 
   function ensureEscapeDoorVisual(ed: EscapeDoorSnapshot) {
     let vis = escapeDoorVisuals.get(ed.id);
@@ -2160,25 +2204,69 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
       const g = new THREE.Group();
       g.position.set(ed.x, ed.y, ed.z);
       g.rotation.y = ed.yaw;
-      // Concealed false bookshelf/wall panel covering a secret glowing exit frame
+      // Concealed false wall panel covering a brightly lit emerald EXIT frame
       const panel = new THREE.Mesh(escPanelGeo, darkWoodMat);
       panel.position.set(0, 1.35, 0);
       g.add(panel);
+      // Glowing emerald door casing border so the exit reads clearly down dark corridors
+      const leftTrim = new THREE.Mesh(escBorderGeoV, escTrimMat);
+      leftTrim.position.set(-1.11, 1.43, 0.11);
+      const rightTrim = new THREE.Mesh(escBorderGeoV, escTrimMat);
+      rightTrim.position.set(1.11, 1.43, 0.11);
+      const topTrim = new THREE.Mesh(escBorderGeoH, escTrimMat);
+      topTrim.position.set(0, 2.82, 0.11);
+      g.add(leftTrim, rightTrim, topTrim);
+      // Soft emerald halo plane
       const shimmer = new THREE.MeshBasicMaterial({
         color: 0x34d399,
         transparent: true,
-        opacity: 0.0,
+        opacity: 0.2,
         side: THREE.DoubleSide,
+        depthWrite: false,
       });
       const frameGlow = new THREE.Mesh(escFrameGeo, shimmer);
-      frameGlow.position.set(0, 1.42, 0.14);
+      frameGlow.position.set(0, 1.42, 0.15);
       g.add(frameGlow);
+      // Open escape portal
       const portal = new THREE.Mesh(escPortalGeo, escPortalMat);
       portal.position.set(0, 1.3, 0.04);
       portal.visible = false;
       g.add(portal);
+      // Overhead glowing EXIT / ESCAPE! placard
+      const signCanvas = document.createElement('canvas');
+      signCanvas.width = 384;
+      signCanvas.height = 104;
+      const signTex = new THREE.CanvasTexture(signCanvas);
+      signTex.colorSpace = THREE.SRGBColorSpace;
+      drawExitSignTexture(signTex, Boolean(ed.unlocked));
+      const signMat = new THREE.MeshBasicMaterial({
+        map: signTex,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+      });
+      const sign = new THREE.Mesh(escSignGeo, signMat);
+      sign.position.set(0, 3.16, 0.22);
+      g.add(sign);
+      // Pulsing emerald floor ring directly in front of the door
+      const floorRingMat = new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const floorRing = new THREE.Mesh(escFloorRingGeo, floorRingMat);
+      floorRing.rotation.x = -Math.PI / 2;
+      floorRing.position.set(0, 0.05, 1.05);
+      g.add(floorRing);
+      // Emerald hallway beacon light spilling onto nearby walls & floor
+      const light = new THREE.PointLight(0x10b981, 10, 16, 1.5);
+      light.position.set(0, 2.3, 1.25);
+      g.add(light);
+
       scene.add(g);
-      vis = { group: g, panel, shimmer, portal };
+      vis = { group: g, panel, shimmer, portal, light, floorRing, floorRingMat, signMat, signTex, lastSignUnlocked: Boolean(ed.unlocked) };
       escapeDoorVisuals.set(ed.id, vis);
     }
     return vis;
@@ -2230,17 +2318,34 @@ export function buildArena(scene: THREE.Scene): ArenaHandles {
       vis.group.visible = true;
       vis.group.position.set(ed.x, ed.y, ed.z);
       vis.group.rotation.y = ed.yaw;
+      if (vis.lastSignUnlocked !== Boolean(ed.unlocked)) {
+        vis.lastSignUnlocked = Boolean(ed.unlocked);
+        drawExitSignTexture(vis.signTex, vis.lastSignUnlocked);
+      }
       const dist = Math.hypot(viewerPos.x - ed.x, viewerPos.z - ed.z) + Math.abs(viewerPos.y - ed.y) * 0.8;
+      const pulse = 0.72 + Math.sin(timeSec * (ed.unlocked ? 6.5 : 3.8)) * 0.28;
       if (ed.unlocked) {
         vis.panel.position.x = THREE.MathUtils.lerp(vis.panel.position.x, -1.9, 0.12);
         vis.portal.visible = true;
-        vis.shimmer.opacity = 0.25 + Math.sin(timeSec * 6) * 0.1;
+        vis.shimmer.opacity = 0.34 * pulse;
+        vis.light.intensity = 22 * (0.85 + 0.15 * pulse);
+        vis.light.distance = 22;
+        vis.floorRingMat.opacity = 0.72 * pulse;
+        const rs = 1.0 + Math.sin(timeSec * 5.0) * 0.12;
+        vis.floorRing.scale.set(rs, rs, 1);
+        vis.signMat.opacity = 1.0;
       } else {
         vis.panel.position.x = 0;
         vis.portal.visible = false;
-        const maxShow = viewerHasKey ? 9.5 : 4.2;
-        const targetOp = dist < maxShow ? (viewerHasKey ? 0.38 : 0.12) * (1 - dist / maxShow) : 0;
-        vis.shimmer.opacity = targetOp * (0.75 + Math.sin(timeSec * 5) * 0.25);
+        const maxShow = viewerHasKey ? 28.0 : 16.0;
+        const prox = dist < maxShow ? 1 - dist / maxShow : 0;
+        vis.shimmer.opacity = (viewerHasKey ? 0.14 + prox * 0.36 : 0.08 + prox * 0.22) * pulse;
+        vis.light.intensity = (viewerHasKey ? 15 : 8.5) * (0.75 + 0.25 * pulse);
+        vis.light.distance = viewerHasKey ? 20 : 14;
+        vis.floorRingMat.opacity = (viewerHasKey ? 0.56 : 0.32) * pulse;
+        const rs = 0.94 + Math.sin(timeSec * 3.2) * (viewerHasKey ? 0.14 : 0.07);
+        vis.floorRing.scale.set(rs, rs, 1);
+        vis.signMat.opacity = viewerHasKey ? 1.0 : 0.88;
       }
     }
     for (const [id, vis] of escapeDoorVisuals) {

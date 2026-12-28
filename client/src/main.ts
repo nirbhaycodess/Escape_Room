@@ -1442,6 +1442,13 @@ interactPrompt.addEventListener('pointerdown', (e) => {
 });
 document.body.appendChild(interactPrompt);
 
+// Survivor-only floating EXIT waypoint pill (guides directly to the Escape Door when holding key or unlocked!)
+const exitWaypoint = document.createElement('div');
+exitWaypoint.style.cssText =
+  'position:fixed;z-index:8;pointer-events:none;display:none;transform:translate(-50%,-50%);padding:4px 9px;border-radius:999px;background:rgba(4,28,22,0.88);border:1.5px solid #34d399;color:#d1fae5;font:800 11px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.05em;white-space:nowrap;box-shadow:0 0 16px rgba(16,185,129,0.5);';
+document.body.appendChild(exitWaypoint);
+const exitProjVec = new THREE.Vector3();
+
 const noticeBanner = document.createElement('div');
 noticeBanner.style.cssText =
   'position:fixed;left:50%;top:64px;transform:translateX(-50%);pointer-events:none;z-index:7;display:none;background:rgba(9,16,16,.9);border:1px solid #f59e0b;color:#fde68a;font:700 14px ui-monospace,monospace;padding:7px 16px;border-radius:6px;';
@@ -2609,7 +2616,9 @@ function drawSquadRadar(
   teammates: Array<{ x: number; y: number; z: number; name: string; status: string }>,
   remains: DeathRemains[],
   range: number,
-  timeSec: number
+  timeSec: number,
+  escapeDoor?: { x: number; y: number; z: number; unlocked: boolean; floor: number } | null,
+  highlightExit = false
 ): void {
   const S = 156;
   const C = S / 2;
@@ -2709,6 +2718,29 @@ function drawSquadRadar(
         horrorAudio.playRadarPing();
       }
     }
+  }
+
+  // Active Escape Door marker (Survivors only — Ghost never receives a map!)
+  if (escapeDoor) {
+    const pt = toRadar(escapeDoor.x, escapeDoor.z);
+    const dist3d = Math.hypot(escapeDoor.x - viewerX, escapeDoor.y - viewerY, escapeDoor.z - viewerZ);
+    const bright = escapeDoor.unlocked || highlightExit;
+    const pulse = bright ? 5.8 + Math.sin(timeSec * 6.5) * 1.4 : 4.6 + Math.sin(timeSec * 3.0) * 0.6;
+    c.save();
+    c.translate(pt.x, pt.y);
+    c.rotate(Math.PI / 4);
+    c.fillStyle = bright ? 'rgba(52,211,153,0.92)' : 'rgba(45,212,191,0.68)';
+    c.strokeStyle = '#ecfdf5';
+    c.lineWidth = bright ? 1.6 : 1.0;
+    c.fillRect(-pulse * 0.72, -pulse * 0.72, pulse * 1.44, pulse * 1.44);
+    c.strokeRect(-pulse * 0.72, -pulse * 0.72, pulse * 1.44, pulse * 1.44);
+    c.restore();
+    c.fillStyle = bright ? '#a7f3d0' : '#99f6e4';
+    c.fillText(
+      pt.outOfRange ? `EX F${escapeDoor.floor} ${Math.round(dist3d)}m` : `EXIT F${escapeDoor.floor}`,
+      pt.x,
+      pt.y - 8
+    );
   }
 
   // Self dot + current floor tag
@@ -3198,25 +3230,32 @@ function animate(now: number): void {
       const edState = latestRoom.escapeDoor;
       const ks = latestRoom.keyState;
       const escapedCount = edState?.escapedIds.length ?? 0;
+      const activeEscDoor = latestRoom.escapeDoors[0] ?? null;
+      const escDist = activeEscDoor
+        ? Math.round(Math.hypot(viewerX - activeEscDoor.x, viewerY - activeEscDoor.y, viewerZ - activeEscDoor.z))
+        : null;
+      const escTag = activeEscDoor ? `F${activeEscDoor.floor}${escDist !== null ? ` • ${escDist}m` : ''}` : '';
       if (edState?.unlocked) {
         const timerSec = edState.extractionEndsAt !== null
           ? Math.max(0, Math.ceil(edState.extractionEndsAt - serverTime))
           : null;
         keyBadge.textContent = timerSec !== null
-          ? `ESCAPE! ${escapedCount}/${survTotal} • ${timerSec}s`
-          : `DOOR UNLOCKED — ESCAPE! (${escapedCount}/${survTotal})`;
+          ? `EXIT ${escTag} • ${escapedCount}/${survTotal} • ${timerSec}s`
+          : `EXIT ${escTag} UNLOCKED (${escapedCount}/${survTotal})`;
         keyBadge.style.color = '#34d399';
       } else if (me.hasKey) {
-        keyBadge.textContent = 'KEY: HELD — FIND DOOR';
+        keyBadge.textContent = activeEscDoor ? `KEY HELD → EXIT ${escTag}` : 'KEY: HELD — FIND DOOR';
         keyBadge.style.color = '#fbbf24';
       } else if (ks?.pickedUp) {
-        keyBadge.textContent = 'KEY: TEAMMATE';
+        keyBadge.textContent = activeEscDoor ? `KEY: TEAMMATE • EXIT F${activeEscDoor.floor}` : 'KEY: TEAMMATE';
         keyBadge.style.color = '#fcd34d';
       } else if (ks?.droppedAt) {
-        keyBadge.textContent = `KEY DROPPED (F${ks.droppedAt.floor})`;
+        keyBadge.textContent = activeEscDoor
+          ? `KEY DROP F${ks.droppedAt.floor} • EXIT F${activeEscDoor.floor}`
+          : `KEY DROPPED (F${ks.droppedAt.floor})`;
         keyBadge.style.color = '#f97316';
       } else {
-        keyBadge.textContent = 'FIND THE 1 KEY';
+        keyBadge.textContent = activeEscDoor ? `FIND 1 KEY • EXIT F${activeEscDoor.floor}` : 'FIND THE 1 KEY';
         keyBadge.style.color = '#cbd5e1';
       }
     } else {
@@ -3230,6 +3269,7 @@ function animate(now: number): void {
       const teammates = latestRoom.players
         .filter((p) => p.role === 'survivor' && p.id !== me.id)
         .map((p) => ({ x: p.x, y: p.y, z: p.z, name: p.name, status: p.status }));
+      const edRad = latestRoom.escapeDoors[0] ?? null;
       drawSquadRadar(
         viewerX,
         viewerY,
@@ -3240,7 +3280,9 @@ function animate(now: number): void {
         teammates,
         latestRoom.remains ?? [],
         isTracker ? 22.0 : 20.0,
-        timeSec
+        timeSec,
+        edRad ? { x: edRad.x, y: edRad.y, z: edRad.z, unlocked: edRad.unlocked, floor: edRad.floor } : null,
+        Boolean(me.hasKey || edRad?.unlocked)
       );
     } else {
       radarCanvas.style.display = 'none';
@@ -3875,6 +3917,40 @@ function animate(now: number): void {
   }
 
   renderer.render(scene, camera);
+
+  // Screen-space EXIT waypoint beacon for living Survivors when holding key or door unlocked (never shown to Ghost!)
+  const wpDoor = online && me?.role === 'survivor' && (me.status === 'ALIVE' || me.status === 'HIDDEN')
+    ? latestRoom?.escapeDoors[0] ?? null
+    : null;
+  if (wpDoor && (me?.hasKey || wpDoor.unlocked)) {
+    exitProjVec.set(wpDoor.x, wpDoor.y + 2.2, wpDoor.z);
+    exitProjVec.project(camera);
+    const distM = Math.round(Math.hypot(wpDoor.x - viewerX, wpDoor.y - viewerY, wpDoor.z - viewerZ));
+    const behind = exitProjVec.z > 1;
+    let sx = (exitProjVec.x * 0.5 + 0.5) * window.innerWidth;
+    let sy = (-exitProjVec.y * 0.5 + 0.5) * window.innerHeight;
+    if (behind) {
+      sx = window.innerWidth - sx;
+      sy = window.innerHeight * 0.5;
+    }
+    const padX = 76;
+    const padY = 66;
+    const clampedX = Math.max(padX, Math.min(window.innerWidth - padX, sx));
+    const clampedY = Math.max(padY, Math.min(window.innerHeight - padY, sy));
+    const arrow = behind
+      ? (clampedX < window.innerWidth * 0.5 ? '← ' : '→ ')
+      : clampedX <= padX + 1
+        ? '← '
+        : clampedX >= window.innerWidth - padX - 1
+          ? '→ '
+          : '◆ ';
+    exitWaypoint.style.display = 'block';
+    exitWaypoint.style.left = `${clampedX}px`;
+    exitWaypoint.style.top = `${clampedY}px`;
+    exitWaypoint.textContent = `${arrow}${wpDoor.unlocked ? 'ESCAPE' : 'EXIT'} F${wpDoor.floor} • ${distM}m`;
+  } else {
+    exitWaypoint.style.display = 'none';
+  }
 }
 
 window.addEventListener('resize', () => {
