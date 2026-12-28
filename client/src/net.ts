@@ -43,6 +43,7 @@ export class MatchClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private destroyed = false;
+  private paused = false;
 
   constructor(
     url: string,
@@ -71,23 +72,58 @@ export class MatchClient {
   }
 
   private sendPing(): void {
+    if (this.paused) return;
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'PING', t: performance.now() } satisfies ClientMessage));
     }
   }
 
   private handleResume = (): void => {
-    if (this.destroyed || document.visibilityState === 'hidden') return;
+    if (this.destroyed || this.paused || document.visibilityState === 'hidden') return;
     if (this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
       if (this.reconnectTimer) return;
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null;
-        if (!this.destroyed && (this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING)) {
+        if (!this.destroyed && !this.paused && (this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING)) {
           this.reconnect();
         }
       }, 350);
     }
   };
+
+  /**
+   * Disconnect cleanly for pure offline MAP_EXPLORE mode:
+   * no open WebSocket, no room snapshots, no reconnect pings.
+   */
+  enterOffline(): void {
+    this.paused = true;
+    this.pending = [];
+    this.room = null;
+    this.pingMs = null;
+    this.reconnectDetails = null;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    try {
+      this.ws?.close();
+    } catch { /* ignore */ }
+    this.onReset?.();
+    this.onConnection('disconnected', 'Offline Explore Mode — not connected to multiplayer server.');
+  }
+
+  /** Re-enable WebSocket connection when leaving offline MAP_EXPLORE back to lobby. */
+  exitOffline(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    this.room = null;
+    this.pingMs = null;
+    this.connect();
+  }
+
+  get isOfflinePaused(): boolean {
+    return this.paused;
+  }
 
   destroy(): void {
     this.destroyed = true;
@@ -108,20 +144,25 @@ export class MatchClient {
     this.ws = ws;
 
     ws.addEventListener('open', () => {
-      if (this.ws !== ws) return;
+      if (this.ws !== ws || this.paused) {
+        if (this.paused) {
+          try { ws.close(); } catch { /* ignore */ }
+        }
+        return;
+      }
       this.onConnection('connected', 'Connected to game server.');
       for (const msg of this.pending) ws.send(JSON.stringify(msg));
       this.pending = [];
       this.sendPing();
     });
     ws.addEventListener('error', () => {
-      if (this.ws === ws) this.onConnection('disconnected', 'Could not reach the game server. It may be waking from sleep; retry in a few seconds.');
+      if (this.ws === ws && !this.paused) this.onConnection('disconnected', 'Could not reach the game server. It may be waking from sleep; retry in a few seconds.');
     });
     ws.addEventListener('close', () => {
-      if (this.ws === ws) this.onConnection('disconnected', 'Game server disconnected. Use Wake Server / Reconnect to try again.');
+      if (this.ws === ws && !this.paused) this.onConnection('disconnected', 'Game server disconnected. Use Wake Server / Reconnect to try again.');
     });
     ws.addEventListener('message', (event) => {
-      if (this.ws !== ws) return;
+      if (this.ws !== ws || this.paused) return;
       const msg = JSON.parse(String(event.data)) as ServerMessage;
       if (msg.type === 'WELCOME') {
         this.playerId = msg.playerId;
@@ -153,6 +194,7 @@ export class MatchClient {
   }
 
   reconnect(): void {
+    this.paused = false;
     this.pending = [];
     this.room = null;
     this.pingMs = null;
@@ -167,6 +209,7 @@ export class MatchClient {
   }
 
   send(msg: ClientMessage): void {
+    if (this.paused) return;
     if (this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(msg));
     } else if (this.ws.readyState === WebSocket.CONNECTING) {

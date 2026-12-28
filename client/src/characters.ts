@@ -575,12 +575,294 @@ function getNunGhostAsset(): Promise<GLTF | null> {
 // Warm the sole Ghost GLB once on module load
 void getNunGhostAsset();
 
+// ---------- GOTHIC FLARED-TIP RELIC CROSS WEAPON FACTORY ----------
+
+export interface RelicCrossWeapon {
+  group: THREE.Group;
+  setPulse(intensity: number, colorHex?: number): void;
+  dispose(): void;
+}
+
+function createCrossBloodTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 512;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, c.width, c.height);
+
+  // Dark dried-blood gradient climbing up from the pointed bottom pike tip
+  const grad = ctx.createLinearGradient(0, c.height, 0, c.height * 0.56);
+  grad.addColorStop(0.0, 'rgba(92, 6, 14, 0.96)');
+  grad.addColorStop(0.45, 'rgba(116, 12, 22, 0.82)');
+  grad.addColorStop(0.78, 'rgba(72, 8, 16, 0.35)');
+  grad.addColorStop(1.0, 'rgba(55, 6, 12, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, c.height * 0.55, c.width, c.height * 0.45);
+
+  // Organic splatter streaks & dried flecks along the lower shaft (deterministic)
+  let seed = 1337;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  for (let i = 0; i < 42; i++) {
+    const x = 16 + rand() * 224;
+    const y = c.height * (0.58 + rand() * 0.42);
+    const r = 3 + rand() * 14;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(138, 16, 26, 0.72)' : 'rgba(64, 5, 11, 0.78)';
+    ctx.beginPath();
+    ctx.ellipse(x, y, r * 0.7, r * (1.2 + rand() * 1.4), 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = characterAnisotropyCap;
+  return tex;
+}
+
+/**
+ * Builds the exact Gothic Flared-Tip Latin Relic Cross silhouette:
+ * tall vertical shaft (~0.88m at scale=1), crossbar in the upper third,
+ * concave flared diamond/barbed-leaf tips on all 4 arms, raised silver-bronze
+ * center ridge, tarnished obsidian-iron PBR body with dried blood on the lower
+ * striking pike, and subtle eerie Fresnel rim glint for dark F0–F4 hallways.
+ */
+export function createRelicCrossWeapon(scale = 1): RelicCrossWeapon {
+  const group = new THREE.Group();
+  const content = new THREE.Group();
+  content.scale.setScalar(scale);
+  group.add(content);
+
+  // Exact silhouette dimensions (origin y=0 at hand grip just below crossbar)
+  // Total height: y = -0.62 (bottom pike tip) to y = +0.26 (top tip) => 0.88m
+  const buildCrossShape = (shrink = 0): THREE.Shape => {
+    const s = new THREE.Shape();
+    const sw = Math.max(0.012, 0.036 - shrink);       // straight shaft half-width
+    const ch = Math.max(0.012, 0.034 - shrink);       // crossbar half-height
+    const cy = 0.03;                                   // crossbar center Y (upper third)
+    const fw = Math.max(0.022, 0.072 - shrink);       // flared cusp half-width
+
+    const topTip = 0.26 - shrink;
+    const topCuspY = 0.205;
+    const topFlareStart = 0.12;
+
+    const armTip = 0.255 - shrink;
+    const armCuspX = 0.20;
+    const armFlareStart = 0.115;
+
+    const botTip = -0.62 + shrink;
+    const botCuspY = -0.555;
+    const botFlareStart = -0.455;
+
+    // Start at bottom tip and trace counter-clockwise around all 4 flared arms
+    s.moveTo(0, botTip);
+    // Bottom-right tip -> right cusp -> straight lower shaft
+    s.quadraticCurveTo(fw * 0.42, botTip + 0.028, fw, botCuspY);
+    s.quadraticCurveTo(sw * 1.15, botCuspY + 0.048, sw, botFlareStart);
+    // Up right shaft to crossbar bottom inner corner
+    s.lineTo(sw, cy - ch);
+    // Right crossbar bottom edge -> flare out to bottom-right cusp -> right tip
+    s.lineTo(armFlareStart, cy - ch);
+    s.quadraticCurveTo(armCuspX - 0.048, cy - ch * 1.15, armCuspX, cy - fw);
+    s.quadraticCurveTo(armTip - 0.028, cy - fw * 0.42, armTip, cy);
+    // Right tip -> top-right cusp -> crossbar top edge
+    s.quadraticCurveTo(armTip - 0.028, cy + fw * 0.42, armCuspX, cy + fw);
+    s.quadraticCurveTo(armCuspX - 0.048, cy + ch * 1.15, armFlareStart, cy + ch);
+    s.lineTo(sw, cy + ch);
+    // Up right upper shaft -> flare out to top-right cusp -> top tip
+    s.lineTo(sw, topFlareStart);
+    s.quadraticCurveTo(sw * 1.15, topCuspY - 0.046, fw, topCuspY);
+    s.quadraticCurveTo(fw * 0.42, topTip - 0.024, 0, topTip);
+    // Mirror left side: top tip -> top-left cusp -> upper shaft
+    s.quadraticCurveTo(-fw * 0.42, topTip - 0.024, -fw, topCuspY);
+    s.quadraticCurveTo(-sw * 1.15, topCuspY - 0.046, -sw, topFlareStart);
+    s.lineTo(-sw, cy + ch);
+    // Left crossbar top edge -> top-left cusp -> left tip
+    s.lineTo(-armFlareStart, cy + ch);
+    s.quadraticCurveTo(-armCuspX + 0.048, cy + ch * 1.15, -armCuspX, cy + fw);
+    s.quadraticCurveTo(-armTip + 0.028, cy + fw * 0.42, -armTip, cy);
+    // Left tip -> bottom-left cusp -> crossbar bottom edge
+    s.quadraticCurveTo(-armTip + 0.028, cy - fw * 0.42, -armCuspX, cy - fw);
+    s.quadraticCurveTo(-armCuspX + 0.048, cy - ch * 1.15, -armFlareStart, cy - ch);
+    s.lineTo(-sw, cy - ch);
+    // Down left shaft -> bottom-left cusp -> back to bottom tip
+    s.lineTo(-sw, botFlareStart);
+    s.quadraticCurveTo(-sw * 1.15, botCuspY + 0.048, -fw, botCuspY);
+    s.quadraticCurveTo(-fw * 0.42, botTip + 0.028, 0, botTip);
+    return s;
+  };
+
+  const outerGeo = new THREE.ExtrudeGeometry(buildCrossShape(0), {
+    depth: 0.028,
+    bevelEnabled: true,
+    bevelThickness: 0.011,
+    bevelSize: 0.008,
+    bevelSegments: 2,
+    curveSegments: 14,
+  });
+  outerGeo.translate(0, 0, -0.014);
+
+  const ridgeGeo = new THREE.ExtrudeGeometry(buildCrossShape(0.014), {
+    depth: 0.046,
+    bevelEnabled: true,
+    bevelThickness: 0.007,
+    bevelSize: 0.004,
+    bevelSegments: 1,
+    curveSegments: 12,
+  });
+  ridgeGeo.translate(0, 0, -0.023);
+
+  const rimColor = { value: new THREE.Color(0xdce8ff) };
+  const rimIntensity = { value: 0.42 };
+
+  // Main blackened iron / obsidian-steel material with subtle eerie rim glint
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: 0x161419,
+    metalness: 0.82,
+    roughness: 0.34,
+    emissive: new THREE.Color(0x140a10),
+    emissiveIntensity: 0.35,
+  });
+  ironMat.customProgramCacheKey = () => 'escape-room-relic-cross-iron-v1';
+  ironMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCrossRimColor = rimColor;
+    shader.uniforms.uCrossRimIntensity = rimIntensity;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vCrossWPos;\nvarying vec3 vCrossWNrm;')
+      .replace(
+        '#include <worldpos_vertex>',
+        '#include <worldpos_vertex>\nvCrossWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvCrossWNrm = normalize(mat3(modelMatrix) * objectNormal);'
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uCrossRimColor;\nuniform float uCrossRimIntensity;\nvarying vec3 vCrossWPos;\nvarying vec3 vCrossWNrm;')
+      .replace(
+        '#include <dithering_fragment>',
+        `vec3 crossV = normalize(cameraPosition - vCrossWPos);
+         float crossRim = pow(1.0 - max(dot(normalize(vCrossWNrm), crossV), 0.0), 2.1);
+         gl_FragColor.rgb += uCrossRimColor * clamp(crossRim * uCrossRimIntensity, 0.0, 0.95);
+         #include <dithering_fragment>`
+      );
+  };
+
+  // Raised tarnished silver-bronze edge/center ridge for dramatic flashlight glints
+  const ridgeMat = new THREE.MeshStandardMaterial({
+    color: 0x5c534c,
+    metalness: 0.88,
+    roughness: 0.28,
+    emissive: new THREE.Color(0x181215),
+    emissiveIntensity: 0.25,
+  });
+
+  const outerMesh = new THREE.Mesh(outerGeo, ironMat);
+  outerMesh.castShadow = true;
+  outerMesh.receiveShadow = true;
+
+  const ridgeMesh = new THREE.Mesh(ridgeGeo, ridgeMat);
+  ridgeMesh.castShadow = false;
+  ridgeMesh.receiveShadow = true;
+
+  // Dried crimson bloodstain sheath hugging the pointed bottom striking pike
+  const bloodTex = createCrossBloodTexture();
+  const bloodTipShape = new THREE.Shape();
+  bloodTipShape.moveTo(0, -0.625);
+  bloodTipShape.quadraticCurveTo(0.032, -0.594, 0.075, -0.555);
+  bloodTipShape.quadraticCurveTo(0.043, -0.506, 0.039, -0.452);
+  bloodTipShape.lineTo(0.039, -0.34);
+  bloodTipShape.lineTo(-0.039, -0.34);
+  bloodTipShape.lineTo(-0.039, -0.452);
+  bloodTipShape.quadraticCurveTo(-0.043, -0.506, -0.075, -0.555);
+  bloodTipShape.quadraticCurveTo(-0.032, -0.594, 0, -0.625);
+  const bloodGeo = new THREE.ExtrudeGeometry(bloodTipShape, {
+    depth: 0.056,
+    bevelEnabled: false,
+    curveSegments: 12,
+  });
+  bloodGeo.translate(0, 0, -0.028);
+  const bloodMat = new THREE.MeshStandardMaterial({
+    color: 0x6f0b16,
+    map: bloodTex,
+    transparent: true,
+    opacity: 0.88,
+    roughness: 0.24,
+    metalness: 0.14,
+    emissive: new THREE.Color(0x280408),
+    emissiveIntensity: 0.35,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  });
+  const bloodMesh = new THREE.Mesh(bloodGeo, bloodMat);
+
+  // Subtle dark leather-iron grip wrap right around y = -0.08..-0.24
+  const gripGeo = new THREE.CylinderGeometry(0.042, 0.042, 0.14, 10);
+  gripGeo.scale(1.0, 1.0, 0.72);
+  const gripMat = new THREE.MeshStandardMaterial({
+    color: 0x261b18,
+    roughness: 0.86,
+    metalness: 0.18,
+  });
+  const gripMesh = new THREE.Mesh(gripGeo, gripMat);
+  gripMesh.position.set(0, -0.14, 0);
+
+  // Subtle center relic rivet / tarnished medallion at crossbar intersection
+  const rivetGeo = new THREE.OctahedronGeometry(0.024, 0);
+  rivetGeo.scale(1, 1, 1.35);
+  const rivetMat = new THREE.MeshStandardMaterial({
+    color: 0x8f7a64,
+    metalness: 0.9,
+    roughness: 0.26,
+    emissive: new THREE.Color(0x2c0910),
+    emissiveIntensity: 0.4,
+  });
+  const rivetMesh = new THREE.Mesh(rivetGeo, rivetMat);
+  rivetMesh.position.set(0, 0.03, 0);
+
+  content.add(outerMesh, ridgeMesh, bloodMesh, gripMesh, rivetMesh);
+
+  return {
+    group,
+    setPulse(intensity: number, colorHex = 0xdce8ff) {
+      const clamped = Math.max(0, Math.min(1.5, intensity));
+      rimColor.value.setHex(colorHex);
+      rimIntensity.value = 0.38 + clamped * 0.72;
+      ironMat.emissive.setHex(colorHex === 0xdce8ff ? 0x1a0c14 : colorHex);
+      ironMat.emissiveIntensity = 0.12 + clamped * 0.38;
+      bloodMat.emissiveIntensity = 0.3 + clamped * 0.65;
+      rivetMat.emissiveIntensity = 0.32 + clamped * 0.7;
+    },
+    dispose() {
+      outerGeo.dispose();
+      ridgeGeo.dispose();
+      bloodGeo.dispose();
+      gripGeo.dispose();
+      rivetGeo.dispose();
+      bloodTex.dispose();
+      ironMat.dispose();
+      ridgeMat.dispose();
+      bloodMat.dispose();
+      gripMat.dispose();
+      rivetMat.dispose();
+    },
+  };
+}
+
 // ---------- THE PALE NUN GHOST RIG (Pure GLB /models/nun_ghost.glb — zero coded mesh data!) ----------
 
 export function createNunGhostRig(): CharacterRig {
   const group = new THREE.Group();
   const bodyPivot = new THREE.Group();
   group.add(bodyPivot);
+
+  // Gothic Flared-Tip Relic Cross socket attached to Hand_R bone (or bodyPivot right-hand socket on static GLB)
+  const weaponSocket = new THREE.Group();
+  const relicCross = createRelicCrossWeapon(1.0);
+  relicCross.group.position.set(0, 0, 0);
+  // Orient so upper shaft sits in grip and long pointed bottom pike angles menacingly forward
+  relicCross.group.rotation.set(Math.PI * 0.62, 0.16, -0.12);
+  weaponSocket.add(relicCross.group);
+  weaponSocket.position.set(0.36, 1.08, -0.28);
+  bodyPivot.add(weaponSocket);
+  let weaponAttachedToBone = false;
 
   const smoke = createSmokeTrail(0x2d3336);
   group.add(smoke.points);
@@ -663,6 +945,13 @@ export function createNunGhostRig(): CharacterRig {
     wrapper.add(cloned);
 
     cloned.traverse((node) => {
+      // Attach Relic Cross to right hand/wrist bone if the loaded GLB provides a skeleton
+      if (!weaponAttachedToBone && /hand[._ -]?r|righthand|wrist[._ -]?r|r_hand/i.test(node.name || '')) {
+        weaponAttachedToBone = true;
+        weaponSocket.position.set(0, 0, 0);
+        weaponSocket.scale.setScalar(1 / Math.max(0.05, scale));
+        node.add(weaponSocket);
+      }
       const mesh = node as THREE.Mesh;
       if (!mesh.isMesh) return;
       mesh.userData.isSharedAsset = true;
@@ -755,6 +1044,8 @@ export function createNunGhostRig(): CharacterRig {
       for (const hm of headMeshes) {
         hm.visible = !isLocal;
       }
+      // Hide third-person Relic Cross on the local Ghost camera so only the FP viewmodel renders
+      weaponSocket.visible = !isLocal;
 
       if (mixer) {
         if (isAttacking) fadeToGhostState('attack', 1.15);
@@ -773,18 +1064,27 @@ export function createNunGhostRig(): CharacterRig {
         bodyPivot.scale.set(1, 1, 1);
         auraMat.color.setHex(0x38bdf8);
         auraMat.opacity = 0.55;
+        relicCross.group.rotation.set(Math.PI * 0.62, 0.16, -0.12);
+        relicCross.setPulse(0.82, 0x38bdf8);
       } else if (isAttacking) {
-        bodyPivot.position.y = 0.12 + Math.sin(timeSec * 22) * 0.03;
+        const atk = Math.sin(timeSec * 22);
+        bodyPivot.position.y = 0.12 + atk * 0.03;
         bodyPivot.rotation.set(0.28, Math.sin(timeSec * 28) * 0.24, Math.sin(timeSec * 18) * 0.08);
         bodyPivot.scale.set(1.03, 1.02, 1.03);
         auraMat.color.setHex(0xf43f5e);
         auraMat.opacity = 0.68;
+        // Heavy downward/diagonal cross-strike swing
+        relicCross.group.rotation.set(Math.PI * 0.62 + 0.72 + atk * 0.45, 0.26 - atk * 0.35, -0.58 - atk * 0.22);
+        relicCross.setPulse(1.05, 0xe11d48);
       } else if (isCasting) {
         bodyPivot.position.y = 0.18 + Math.sin(timeSec * 5.0) * 0.07;
         bodyPivot.rotation.set(-0.08, Math.sin(timeSec * 6.0) * 0.08, burst * 0.4);
         bodyPivot.scale.set(1 + breath, 1 + breath * 1.4, 1 + breath);
         auraMat.color.setHex(0xa855f7);
         auraMat.opacity = 0.66;
+        // Raise & thrust the Relic Cross forward during Hypnotize / Teleport cast
+        relicCross.group.rotation.set(Math.PI * 0.26 + Math.sin(timeSec * 10) * 0.06, 0.04, 0);
+        relicCross.setPulse(1.15, 0xc084fc);
       } else if (speed >= 0.15) {
         const freq = 5.4 + Math.min(5.0, speed * 0.55);
         bodyPivot.position.y = 0.09 + Math.abs(Math.sin(timeSec * freq)) * 0.055;
@@ -796,6 +1096,8 @@ export function createNunGhostRig(): CharacterRig {
         bodyPivot.scale.set(1 + breath * 0.5, 1 + breath, 1 + breath * 0.5);
         auraMat.color.setHex(isFlashHit ? 0xdc2626 : 0x991b1b);
         auraMat.opacity = isFlashHit ? 0.62 : 0.42;
+        relicCross.group.rotation.set(Math.PI * 0.60 + Math.sin(timeSec * freq) * 0.09, 0.14, -0.14 + Math.cos(timeSec * freq) * 0.05);
+        relicCross.setPulse(isFlashHit ? 0.9 : 0.24, isFlashHit ? 0xe11d48 : 0xdce8ff);
       } else {
         bodyPivot.position.y = 0.08 + Math.sin(timeSec * 2.1) * 0.065;
         bodyPivot.rotation.set(
@@ -806,6 +1108,8 @@ export function createNunGhostRig(): CharacterRig {
         bodyPivot.scale.set(1 + breath * 0.5, 1 + breath, 1 + breath * 0.5);
         auraMat.color.setHex(isFlashHit ? 0xdc2626 : 0x991b1b);
         auraMat.opacity = isFlashHit ? 0.62 : 0.38;
+        relicCross.group.rotation.set(Math.PI * 0.62 + Math.sin(timeSec * 1.9) * 0.04, 0.16, -0.12 + Math.sin(timeSec * 1.2) * 0.03);
+        relicCross.setPulse(isFlashHit ? 0.9 : 0.2, isFlashHit ? 0xe11d48 : 0xdce8ff);
       }
 
       bodyPivot.position.x = isFlashHit && !isFrozen ? Math.sin(timeSec * 72.0) * 0.022 : 0;
@@ -859,6 +1163,8 @@ export function createNunGhostRig(): CharacterRig {
       }
       for (const m of glbMaterials) m.dispose();
       glbMaterials.length = 0;
+      weaponSocket.parent?.remove(weaponSocket);
+      relicCross.dispose();
       smoke.points.geometry.dispose();
       (smoke.points.material as THREE.Material).dispose();
       aura.geometry.dispose();
