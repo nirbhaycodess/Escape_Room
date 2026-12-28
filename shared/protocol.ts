@@ -17,6 +17,8 @@ export interface PlayerInput {
   castReplica: boolean;
   fire: boolean;
   interact: boolean;
+  /** Optional monotonically increasing input sequence number for smooth reconciliation. */
+  seq?: number;
 }
 
 export type AbilityEligibilityReason =
@@ -109,6 +111,7 @@ export interface PlayerSnapshot {
   replicaExpiresAt: number;
   privateNotice: string | null;
   privateNoticeUntil: number;
+  lastInputSeq?: number;
 }
 
 export type GhostAbilityAction = 'teleport' | 'hypnotize' | 'knife' | 'replica' | 'unknown';

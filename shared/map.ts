@@ -124,9 +124,9 @@ export const INTERIOR_MAX_X = BUILDING_HALF_W - OUTER_THICK / 2;
 export const INTERIOR_MAX_Z = BUILDING_HALF_D - OUTER_THICK / 2;
 
 export const PLAYER_HEIGHT = 2.0;
-export const MIN_PLAYER_RADIUS = 0.35;
-export const SURVIVOR_RADIUS = 0.46;
-export const GHOST_RADIUS = 0.52;
+export const MIN_PLAYER_RADIUS = 0.32;
+export const SURVIVOR_RADIUS = 0.32;
+export const GHOST_RADIUS = 0.32;
 export const SURVIVOR_EYE_HEIGHT = 1.65;
 export const GHOST_EYE_HEIGHT = 1.85;
 export const MAX_GHOST_Y = 17.65; // fits beneath Floor 4 roof underside (19.65)
@@ -757,9 +757,11 @@ export function stepCharacterPhysics(
   for (let s = 0; s < steps; s++) {
     state.x += stepX;
     state.z += stepZ;
-    resolveWallCollisions(state, clearR, openDoors, wallPhase);
+    // Multi-pass circle-vs-AABB depenetration (3 passes) glides cleanly past doorway jambs & corners
+    for (let pass = 0; pass < 3; pass++) {
+      resolveWallCollisions(state, clearR, openDoors, wallPhase);
+    }
   }
-  resolveWallCollisions(state, clearR, openDoors, wallPhase);
 
   const groundY = getSupportHeight(state.x, state.z, state.y, clearR);
   if (antiGravActive) {
@@ -835,6 +837,35 @@ export function findNearestDoor(x: number, y: number, z: number, maxDist = DOOR_
     }
   }
   return best;
+}
+
+/**
+ * Anti-trap MTV unstick helper: if a door closes on top of a player or a state change
+ * places a player overlapping a wall/doorframe, push them along the minimum translation
+ * vector toward the nearest open floor cell rather than freezing them in place.
+ */
+export function unstickEntityFromDoorAndWalls(
+  pos: { x: number; y: number; z: number },
+  radius: number,
+  openDoors?: Set<string>,
+  closedDoor?: DoorDef | null
+): void {
+  const clearR = Math.max(MIN_PLAYER_RADIUS, radius);
+  if (closedDoor && Math.abs(pos.y - closedDoor.y) < 1.8) {
+    const inX = pos.x >= closedDoor.minX - clearR && pos.x <= closedDoor.maxX + clearR;
+    const inZ = pos.z >= closedDoor.minZ - clearR && pos.z <= closedDoor.maxZ + clearR;
+    if (inX && inZ) {
+      const margin = 0.22 + clearR;
+      if (closedDoor.axis === 'x') {
+        pos.z = pos.z >= closedDoor.z ? closedDoor.maxZ + margin : closedDoor.minZ - margin;
+      } else {
+        pos.x = pos.x >= closedDoor.x ? closedDoor.maxX + margin : closedDoor.minX - margin;
+      }
+    }
+  }
+  for (let pass = 0; pass < 4; pass++) {
+    resolveWallCollisions(pos, clearR, openDoors, false);
+  }
 }
 
 export function getFloorFromY(y: number): FloorIndex {

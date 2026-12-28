@@ -50,6 +50,7 @@ import {
   isPointBlockedBySolid,
   resolveWallCollisions,
   stepCharacterPhysics,
+  unstickEntityFromDoorAndWalls,
 } from '../../shared/map.js';
 
 const port = Number(process.env.PORT ?? 8080);
@@ -1246,8 +1247,16 @@ function handleInteract(r: Room, p: Player, survivors: Player[]): void {
     const doorDist = door ? Math.hypot(p.x - door.x, p.z - door.z) : Infinity;
     if (door && doorDist < spotDist) {
       const opening = !r.openDoors.has(door.id);
-      if (opening) r.openDoors.add(door.id);
-      else r.openDoors.delete(door.id);
+      if (opening) {
+        r.openDoors.add(door.id);
+      } else {
+        r.openDoors.delete(door.id);
+        for (const other of r.players.values()) {
+          if (other.status === 'ALIVE') {
+            unstickEntityFromDoorAndWalls(other, other.role === 'ghost' ? GHOST_RADIUS : SURVIVOR_RADIUS, r.openDoors, door);
+          }
+        }
+      }
       emitEvent(r, { kind: 'door_toggle', doorId: door.id, open: opening });
       return;
     }
@@ -1272,8 +1281,18 @@ function handleInteract(r: Room, p: Player, survivors: Player[]): void {
   const spotDist = spot ? Math.hypot(p.x - spot.x, p.z - spot.z) : Infinity;
   const doorDist = door ? Math.hypot(p.x - door.x, p.z - door.z) : Infinity;
   if (door && doorDist < spotDist) {
-    if (r.openDoors.has(door.id)) r.openDoors.delete(door.id);
-    else r.openDoors.add(door.id);
+    const opening = !r.openDoors.has(door.id);
+    if (opening) {
+      r.openDoors.add(door.id);
+    } else {
+      r.openDoors.delete(door.id);
+      for (const other of r.players.values()) {
+        if (other.status === 'ALIVE') {
+          unstickEntityFromDoorAndWalls(other, other.role === 'ghost' ? GHOST_RADIUS : SURVIVOR_RADIUS, r.openDoors, door);
+        }
+      }
+    }
+    emitEvent(r, { kind: 'door_toggle', doorId: door.id, open: opening });
     return;
   }
   if (!spot) return;
@@ -1689,6 +1708,7 @@ wss.on('connection', (ws, req) => {
       // Dead or escaped players are strictly frozen at their final coordinates
       if (me.status === 'DEAD' || me.status === 'ESCAPED') return;
       const inp = msg.input;
+      if (Number.isFinite(inp.seq)) me.lastInputSeq = Math.floor(inp.seq!);
       me.input = {
         moveX: Math.max(-1, Math.min(1, Number.isFinite(inp.moveX) ? inp.moveX : 0)),
         moveY: Math.max(-1, Math.min(1, Number.isFinite(inp.moveY) ? inp.moveY : 0)),
@@ -1701,6 +1721,7 @@ wss.on('connection', (ws, req) => {
         castReplica: Boolean(inp.castReplica),
         fire: false,
         interact: false,
+        seq: Number.isFinite(inp.seq) ? Math.floor(inp.seq!) : undefined,
       };
       if (inp.abilitySlot !== null) {
         const requestedSlot = Number(inp.abilitySlot);

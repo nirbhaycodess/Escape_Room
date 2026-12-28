@@ -1943,6 +1943,10 @@ network = new MatchClient(
     } else if (ev.kind === 'player_killed') {
       spawnBloodBurst(ev.x, ev.y, ev.z, true);
     } else if (ev.kind === 'door_toggle') {
+      // Apply immediate door open/close prediction so stale SNAPSHOT packets can't slam a door shut mid-stride!
+      optimisticDoors.set(ev.doorId, { open: ev.open, until: performance.now() + 450 });
+      if (ev.open) remoteOpenDoors.add(ev.doorId);
+      else remoteOpenDoors.delete(ev.doorId);
       horrorAudio.playDoorSfx(ev.open);
     }
   }
@@ -1976,6 +1980,8 @@ let localOpenedSpotId: string | null = null;
 let localOpenedSpotTimer = 0;
 const localOpenDoors = new Set<string>();
 const remoteOpenDoors = new Set<string>();
+const optimisticDoors = new Map<string, { open: boolean; until: number }>();
+let localInputSeq = 0;
 let prevDoorCount = 0;
 let prevRemoteHidden = false;
 let lastRenderedHideType: string | null = null;
@@ -2490,6 +2496,16 @@ function animate(now: number): void {
     openedSpotId = latestRoom?.openedSpotId ?? null;
     remoteOpenDoors.clear();
     if (latestRoom?.openDoors) for (const id of latestRoom.openDoors) remoteOpenDoors.add(id);
+    // Keep immediate door_toggle predictions active briefly so stale snapshots never rubber-band doorway crossings!
+    for (const [dId, opt] of optimisticDoors) {
+      if (remoteOpenDoors.has(dId) === opt.open || now >= opt.until) {
+        optimisticDoors.delete(dId);
+      } else if (opt.open) {
+        remoteOpenDoors.add(dId);
+      } else {
+        remoteOpenDoors.delete(dId);
+      }
+    }
     if (remoteOpenDoors.size !== prevDoorCount) {
       horrorAudio.playDoorSfx(remoteOpenDoors.size > prevDoorCount);
       prevDoorCount = remoteOpenDoors.size;
@@ -2506,6 +2522,18 @@ function animate(now: number): void {
     const mustSendNow = !isLocalDead && (queuedAbility !== null || queuedReplica || queuedInteract || queuedFire);
     if (!isLocalDead && (mustSendNow || now - lastNetSend >= 45)) {
       lastNetSend = now;
+      if (queuedInteract) {
+        const nearDoorOpt = findNearestDoor(localSmoothPos.x, localSmoothPos.y, localSmoothPos.z, DOOR_INTERACT_RANGE);
+        const nearSpotOpt = findNearestHidingSpot(localSmoothPos.x, localSmoothPos.y, localSmoothPos.z, HIDE_INTERACT_RANGE, occupiedSpots);
+        const dDistOpt = nearDoorOpt ? Math.hypot(localSmoothPos.x - nearDoorOpt.x, localSmoothPos.z - nearDoorOpt.z) : Infinity;
+        const sDistOpt = nearSpotOpt ? Math.hypot(localSmoothPos.x - nearSpotOpt.x, localSmoothPos.z - nearSpotOpt.z) : Infinity;
+        if (nearDoorOpt && dDistOpt < sDistOpt) {
+          const nextOpen = !remoteOpenDoors.has(nearDoorOpt.id);
+          optimisticDoors.set(nearDoorOpt.id, { open: nextOpen, until: now + 450 });
+          if (nextOpen) remoteOpenDoors.add(nearDoorOpt.id);
+          else remoteOpenDoors.delete(nearDoorOpt.id);
+        }
+      }
       network.sendInput({
         moveX: me.status === 'HIDDEN' ? 0 : moveX,
         moveY: me.role === 'ghost' && me.antiGravActive ? moveY : 0,
@@ -2518,6 +2546,7 @@ function animate(now: number): void {
         castReplica: queuedReplica,
         fire: queuedFire,
         interact: queuedInteract,
+        seq: ++localInputSeq,
       });
       queuedAbility = null;
       queuedReplica = false;
@@ -2582,8 +2611,9 @@ function animate(now: number): void {
         !isFrozen &&
         !isHypnotized &&
         me.teleportPendingUntil <= serverTime;
-      if (!localSmoothInitialized || localSmoothPos.distanceTo(targetPos) > 2.2) {
-        // Hard snap on initial spawn, teleport, or large desync
+      const driftDist = localSmoothPos.distanceTo(targetPos);
+      if (!localSmoothInitialized || driftDist > 1.6) {
+        // Hard snap on initial spawn, Ghost Teleport, or large desync (> 1.6m)
         localSmoothPos.copy(targetPos);
         localPredState.x = me.x;
         localPredState.y = me.y;
@@ -2591,18 +2621,21 @@ function animate(now: number): void {
         localPredState.vy = 0;
         localSmoothInitialized = true;
       } else if (canPredict) {
-        // Client-side prediction using identical shared/map.ts physics
+        // Client-side prediction using identical shared/map.ts physics (radius 0.32m, 3-pass MTV sliding)
         const predRadius = me.role === 'ghost' ? GHOST_RADIUS : SURVIVOR_RADIUS;
         const predSpeed =
           me.role === 'ghost'
             ? (sprint ? 9.6 : GHOST_BASE_SPEED)
             : (sprint ? 6.8 : SURVIVOR_BASE_SPEED);
         stepCharacterPhysics(localPredState, moveX, 0, moveZ, predSpeed, predRadius, dt, false, remoteOpenDoors, false);
-        // Soft reconciliation lerp toward authoritative server position (gentler on Y so stairs never rubber-band!)
-        localPredState.x += (me.x - localPredState.x) * 0.14;
+        // Tuned reconciliation deadband: < 0.45m uses ultra-soft lerp so crossing doorways never yanks backward!
+        const predDrift = Math.hypot(me.x - localPredState.x, me.z - localPredState.z);
+        const xzGain = predDrift < 0.45 ? 0.04 : 0.18;
         const yDrift = Math.abs(me.y - localPredState.y);
-        localPredState.y += (me.y - localPredState.y) * (yDrift > 0.9 ? 0.35 : 0.09);
-        localPredState.z += (me.z - localPredState.z) * 0.14;
+        const yGain = yDrift < 0.45 ? 0.06 : 0.2;
+        localPredState.x += (me.x - localPredState.x) * xzGain;
+        localPredState.y += (me.y - localPredState.y) * yGain;
+        localPredState.z += (me.z - localPredState.z) * xzGain;
         localSmoothPos.set(localPredState.x, localPredState.y, localPredState.z);
       } else {
         localSmoothPos.lerp(targetPos, 0.42);
