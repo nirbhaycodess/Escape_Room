@@ -42,6 +42,7 @@ import {
   findNearestHidingSpot,
   getFloorFromY,
   getStairSlopePitch,
+  isPointBlockedBySolid,
   stepCharacterPhysics,
   type FloorIndex,
   type HidingSpot,
@@ -455,7 +456,18 @@ const horrorAudio = new HorrorAudio();
 
 // ---- Characters & Lights (NO hardcoded online rigs — driven solely by room.players!) ----
 let soloSurvivorRigKind: SurvivorClass = 'warden';
+let soloSurvivorRig: CharacterRig | null = null;
+let soloGhostRig: CharacterRig | null = null;
 const sState: MotionState = { x: SURVIVOR_SPAWNS[0].x, y: SURVIVOR_SPAWNS[0].y, z: SURVIVOR_SPAWNS[0].z, vy: 0 };
+const gState: MotionState = { x: 2.1, y: 0, z: 10.6, vy: 0 };
+let soloSurvivorYaw = SURVIVOR_SPAWNS[0].yaw;
+let soloGhostYaw = Math.PI * 0.88;
+type ExploreCamMode = '1p' | '3p' | 'front';
+let exploreCamMode: ExploreCamMode = '1p';
+let exploreOrbitAngle = 0;
+let exploreAbilityPreviewUntil = 0;
+let exploreGhostSwingUntil = 0;
+let lastExplorePanelKey = '';
 
 const EXPLORE_FLOOR_SPOTS: Record<FloorIndex, { x: number; y: number; z: number; yaw: number }> = {
   0: { x: 0, y: 0, z: 12.2, yaw: 0 },
@@ -580,9 +592,64 @@ function createNameplate(name: string, role: 'survivor' | 'ghost'): THREE.Sprite
   return sprite;
 }
 
+function ensureSoloRigs(): void {
+  if (!soloSurvivorRig) {
+    soloSurvivorRig = createRigForSurvivorClass(soloSurvivorRigKind);
+    soloSurvivorRig.group.position.set(sState.x, sState.y, sState.z);
+    scene.add(soloSurvivorRig.group);
+  }
+  if (!soloGhostRig) {
+    soloGhostRig = createNunGhostRig();
+    soloGhostRig.group.position.set(gState.x, gState.y, gState.z);
+    scene.add(soloGhostRig.group);
+  }
+}
+
+function setSoloSurvivorRig(kind: SurvivorClass): void {
+  soloSurvivorRigKind = kind;
+  if (soloSurvivorRig) {
+    disposeRigEntry(soloSurvivorRig);
+    soloSurvivorRig = null;
+  }
+  if (appMode === 'MAP_EXPLORE') {
+    soloSurvivorRig = createRigForSurvivorClass(kind);
+    soloSurvivorRig.group.position.set(sState.x, sState.y, sState.z);
+    scene.add(soloSurvivorRig.group);
+  }
+}
+
 function clearSoloRigs(): void {
+  if (soloSurvivorRig) {
+    disposeRigEntry(soloSurvivorRig);
+    soloSurvivorRig = null;
+  }
+  if (soloGhostRig) {
+    disposeRigEntry(soloGhostRig);
+    soloGhostRig = null;
+  }
   clearReplicaRigs();
   updateHealedAuraFor('solo_medic', false, 0, 0, 0, 0);
+}
+
+/** Pulls a showcase/3P camera closer along its ray so it never clips inside walls. */
+function clampExploreCamera(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, openDoors: Set<string>): [number, number, number] {
+  const steps = 10;
+  let lastSafeX = fx;
+  let lastSafeY = fy;
+  let lastSafeZ = fz;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const px = fx + (tx - fx) * t;
+    const py = fy + (ty - fy) * t;
+    const pz = fz + (tz - fz) * t;
+    if (isPointBlockedBySolid(px, py, pz, openDoors)) {
+      return [lastSafeX, lastSafeY, lastSafeZ];
+    }
+    lastSafeX = px;
+    lastSafeY = py;
+    lastSafeZ = pz;
+  }
+  return [tx, ty, tz];
 }
 
 // Shared rising emerald heal aura pool for ANY Survivor inside Medic's heal radius
@@ -1113,7 +1180,20 @@ window.addEventListener('keydown', (e) => {
     if (!typing && e.code === 'KeyT' && getActiveRole() === 'survivor') {
       toggleTorch();
     }
-    if (!typing && e.code === 'KeyE' && inOnlineMatch() && getActiveRole() === 'survivor') queuedAbility = 0;
+    if (!typing && e.code === 'KeyE' && getActiveRole() === 'survivor') {
+      if (appMode === 'MAP_EXPLORE') {
+        exploreAbilityPreviewUntil = soloClock + 2.6;
+        pushSoloNotice(`Previewing ${getSurvivorClassLabel(soloSurvivorRigKind)} ability VFX`, 2.0);
+      } else if (inOnlineMatch()) {
+        queuedAbility = 0;
+      }
+    }
+    if (!typing && e.code === 'KeyV' && appMode === 'MAP_EXPLORE') {
+      const modes: ExploreCamMode[] = ['1p', '3p', 'front'];
+      exploreCamMode = modes[(modes.indexOf(exploreCamMode) + 1) % modes.length];
+      syncExplorePanelUI();
+      pushSoloNotice(`Camera: ${exploreCamMode === '1p' ? 'First-Person' : exploreCamMode === '3p' ? 'Third-Person' : 'Front Inspect'} [V]`, 1.8);
+    }
     if (!typing && (e.code === 'Digit3' || e.code === 'Numpad3' || e.code === 'KeyR') && getActiveRole() === 'survivor') queuedReplica = true;
     if (inOnlineMatch() && getActiveRole() === 'ghost') {
       if (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') {
@@ -1134,8 +1214,12 @@ window.addEventListener('keyup', (e) => keys.delete(e.code));
 renderer.domElement.addEventListener('mousedown', (e) => {
   horrorAudio.unlock();
   if (e.button === 0) {
-    if (inOnlineMatch() && getActiveRole() === 'ghost') {
-      queuedFire = true;
+    if (getActiveRole() === 'ghost') {
+      if (inOnlineMatch()) {
+        queuedFire = true;
+      } else if (appMode === 'MAP_EXPLORE') {
+        exploreGhostSwingUntil = soloClock + 0.42;
+      }
       weaponSwingTimer = 0.28;
       horrorAudio.playFireSfx();
     }
@@ -1675,6 +1759,21 @@ explorePanel.innerHTML = `
     <button type="button" class="er-explore-btn exit" data-exp="exit">Exit to Lobby / Go Online</button>
   </div>
   <div class="er-explore-row">
+    <span style="color:#94a3b8;font-size:9.5px">Character:</span>
+    <button type="button" class="er-explore-btn" data-exp="char" data-char="ghost">Nun</button>
+    <button type="button" class="er-explore-btn" data-exp="char" data-char="medic">Medic</button>
+    <button type="button" class="er-explore-btn" data-exp="char" data-char="veil">Veil</button>
+    <button type="button" class="er-explore-btn" data-exp="char" data-char="tracker">Tracker</button>
+    <button type="button" class="er-explore-btn" data-exp="char" data-char="warden">Gojo</button>
+  </div>
+  <div class="er-explore-row">
+    <span style="color:#94a3b8;font-size:9.5px">View [V]:</span>
+    <button type="button" class="er-explore-btn" data-exp="cam" data-cam="1p">1P</button>
+    <button type="button" class="er-explore-btn" data-exp="cam" data-cam="3p">3P</button>
+    <button type="button" class="er-explore-btn" data-exp="cam" data-cam="front">FRONT</button>
+    <button type="button" class="er-explore-btn" data-exp="fx">FX [E/LMB]</button>
+  </div>
+  <div class="er-explore-row">
     <span style="color:#94a3b8;font-size:9.5px">Floor:</span>
     <button type="button" class="er-explore-btn" data-exp="floor" data-floor="0">F0</button>
     <button type="button" class="er-explore-btn" data-exp="floor" data-floor="1">F1</button>
@@ -1689,10 +1788,9 @@ explorePanel.innerHTML = `
   </div>
   <div class="er-explore-row">
     <button type="button" class="er-explore-btn" data-exp="replica">Clone 120s [R]</button>
-    <button type="button" class="er-explore-btn" data-exp="rig">Rig: GOJO</button>
     <button type="button" class="er-explore-btn" data-exp="clear_replica" style="display:none">Clear Clone</button>
   </div>
-  <div class="er-explore-note">No Ghost AI &bull; No combat &bull; No WebSocket &bull; Space/C fly in Noclip</div>`;
+  <div class="er-explore-note">Tab: Nun/Survivor &bull; M: Next rig &bull; V: 1P/3P/Front &bull; No combat/WS</div>`;
 document.body.appendChild(explorePanel);
 exploreToggleBtn.addEventListener('click', (e) => {
   e.stopPropagation();
@@ -2000,9 +2098,29 @@ const triggerTouchAction = (action: string, isDown: boolean) => {
   if (action === 'interact') queuedInteract = true;
   else if (action === 'light') toggleTorch();
   else if (action === 'sprint') touchSprintToggle = !touchSprintToggle;
-  else if (action === 'noclip' && soloMode) {
+  else if (action === 'explore_cam' && appMode === 'MAP_EXPLORE') {
+    const modes: ExploreCamMode[] = ['1p', '3p', 'front'];
+    exploreCamMode = modes[(modes.indexOf(exploreCamMode) + 1) % modes.length];
+    syncExplorePanelUI();
+  } else if (action === 'explore_swap' && appMode === 'MAP_EXPLORE') {
+    localHiddenSpotId = null;
+    hiddenYawOffset = 0;
+    if (activeRole === 'survivor') {
+      const order: SurvivorClass[] = ['warden', 'veil', 'tracker', 'medic'];
+      const idx = order.indexOf(soloSurvivorRigKind);
+      if (idx === order.length - 1) activeRole = 'ghost';
+      else setSoloSurvivorRig(order[idx + 1]);
+    } else {
+      activeRole = 'survivor';
+      setSoloSurvivorRig('warden');
+    }
+    exploreCamMode = 'front';
+    exploreOrbitAngle = 0;
+    syncExplorePanelUI();
+  } else if (action === 'noclip' && soloMode) {
     exploreNoclip = !exploreNoclip;
     sState.vy = 0;
+    gState.vy = 0;
     syncExplorePanelUI();
     pushSoloNotice(exploreNoclip ? 'Noclip ON — hold UP/DOWN to fly across F0–F4' : 'Noclip OFF — normal stair/wall collision', 2.2);
   }
@@ -2111,14 +2229,27 @@ let connected = false;
 let network: MatchClient;
 const playedLureIds = new Set<string>();
 
-function syncExplorePanelUI(): void {
+function syncExplorePanelUI(force = false): void {
   const show = appMode === 'MAP_EXPLORE';
+  const curState = activeRole === 'ghost' ? gState : sState;
+  const curFloor = getFloorFromY(curState.y);
+  const key = `${show}|${curFloor}|${activeRole}|${soloSurvivorRigKind}|${exploreCamMode}|${localFlashlightToggle}|${exploreNoclip}|${exploreShowSpawns}|${Boolean(exploreReplica)}`;
+  if (!force && key === lastExplorePanelKey) return;
+  lastExplorePanelKey = key;
+
   explorePanel.classList.toggle('show', show);
   exploreToggleBtn.classList.toggle('show', show);
   if (!show) explorePanel.classList.remove('mobile-open');
-  const curFloor = getFloorFromY(sState.y);
   explorePanel.querySelectorAll<HTMLButtonElement>('button[data-exp="floor"]').forEach((b) => {
     b.classList.toggle('active', Number(b.dataset.floor) === curFloor);
+  });
+  explorePanel.querySelectorAll<HTMLButtonElement>('button[data-exp="char"]').forEach((b) => {
+    const ch = b.dataset.char;
+    const isAct = (activeRole === 'ghost' && ch === 'ghost') || (activeRole === 'survivor' && ch === soloSurvivorRigKind);
+    b.classList.toggle('active', isAct);
+  });
+  explorePanel.querySelectorAll<HTMLButtonElement>('button[data-exp="cam"]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.cam === exploreCamMode);
   });
   const torchB = explorePanel.querySelector<HTMLButtonElement>('button[data-exp="torch"]');
   if (torchB) {
@@ -2135,8 +2266,6 @@ function syncExplorePanelUI(): void {
     spawnsB.textContent = exploreShowSpawns ? 'Spawn Slots: ON' : 'Spawn Slots: OFF';
     spawnsB.classList.toggle('active', exploreShowSpawns);
   }
-  const rigB = explorePanel.querySelector<HTMLButtonElement>('button[data-exp="rig"]');
-  if (rigB) rigB.textContent = `Rig: ${getSurvivorClassLabel(soloSurvivorRigKind)}`;
   const clearRepB = explorePanel.querySelector<HTMLButtonElement>('button[data-exp="clear_replica"]');
   if (clearRepB) clearRepB.style.display = exploreReplica ? 'inline-block' : 'none';
 }
@@ -2149,13 +2278,18 @@ function jumpExploreFloor(floor: FloorIndex): void {
   sState.y = spot.y;
   sState.z = spot.z;
   sState.vy = 0;
+  gState.x = spot.x + 2.0;
+  gState.y = spot.y;
+  gState.z = spot.z - 1.4;
+  gState.vy = 0;
   yaw = spot.yaw;
   pitch = 0;
-  syncExplorePanelUI();
+  syncExplorePanelUI(true);
   pushSoloNotice(`Floor ${floor} — ${FLOOR_NAMES[floor]}`, 2.0);
 }
 
 function spawnExploreReplica(): void {
+  const base = activeRole === 'ghost' ? gState : sState;
   const fx = -Math.sin(yaw);
   const fz = -Math.cos(yaw);
   exploreReplica = {
@@ -2163,15 +2297,15 @@ function spawnExploreReplica(): void {
     ownerId: 'explore_local',
     ownerName: 'Explore Preview',
     survivorClass: soloSurvivorRigKind,
-    floorIndex: getFloorFromY(sState.y),
-    x: sState.x + fx * 1.4,
-    y: sState.y,
-    z: sState.z + fz * 1.4,
+    floorIndex: getFloorFromY(base.y),
+    x: base.x + fx * 1.4,
+    y: base.y,
+    z: base.z + fz * 1.4,
     yaw,
     spawnedAt: soloClock * 1000,
     expiresAt: (soloClock + 120) * 1000,
   };
-  syncExplorePanelUI();
+  syncExplorePanelUI(true);
   pushSoloNotice(`Decoy Replica (${getSurvivorClassLabel(soloSurvivorRigKind)}) spawned — 120s preview`, 2.4);
 }
 
@@ -2194,6 +2328,16 @@ function enterMapExplore(): void {
   sState.y = SURVIVOR_SPAWNS[0].y;
   sState.z = SURVIVOR_SPAWNS[0].z;
   sState.vy = 0;
+  soloSurvivorYaw = SURVIVOR_SPAWNS[0].yaw;
+  gState.x = 2.1;
+  gState.y = 0;
+  gState.z = 10.6;
+  gState.vy = 0;
+  soloGhostYaw = Math.PI * 0.88;
+  exploreCamMode = '1p';
+  exploreOrbitAngle = 0;
+  exploreAbilityPreviewUntil = 0;
+  exploreGhostSwingUntil = 0;
   yaw = SURVIVOR_SPAWNS[0].yaw;
   pitch = 0;
   localFlashlightToggle = true;
@@ -2201,6 +2345,7 @@ function enterMapExplore(): void {
   network.enterOffline();
   clearPlayerRigs();
   clearSoloRigs();
+  ensureSoloRigs();
   clearReplicaRigs();
   setExploreSpawnMarkersVisible(false);
   playedLureIds.clear();
@@ -2252,29 +2397,58 @@ explorePanel.addEventListener('click', (e) => {
   if (!btn) return;
   const exp = btn.dataset.exp;
   if (exp === 'exit') exitMapExploreToLobby();
-  else if (exp === 'floor') jumpExploreFloor(Number(btn.dataset.floor) as FloorIndex);
-  else if (exp === 'torch') { toggleTorch(); syncExplorePanelUI(); }
+  else if (exp === 'char') {
+    const ch = btn.dataset.char;
+    localHiddenSpotId = null;
+    hiddenYawOffset = 0;
+    if (ch === 'ghost') {
+      activeRole = 'ghost';
+      pushSoloNotice('Viewing The Pale Nun (nun_phantom) — Relic Cross', 2.2);
+    } else if (ch === 'medic' || ch === 'veil' || ch === 'tracker' || ch === 'warden') {
+      activeRole = 'survivor';
+      setSoloSurvivorRig(ch);
+      pushSoloNotice(`Viewing ${SURVIVOR_LABELS[ch]}`, 2.2);
+    }
+    exploreCamMode = 'front';
+    exploreOrbitAngle = 0;
+    syncExplorePanelUI(true);
+  } else if (exp === 'cam') {
+    const cam = btn.dataset.cam as ExploreCamMode | undefined;
+    if (cam === '1p' || cam === '3p' || cam === 'front') {
+      exploreCamMode = cam;
+      exploreOrbitAngle = 0;
+      syncExplorePanelUI(true);
+      pushSoloNotice(`Camera: ${cam === '1p' ? 'First-Person' : cam === '3p' ? 'Third-Person' : 'Front Inspect'}`, 1.8);
+    }
+  } else if (exp === 'fx') {
+    if (activeRole === 'ghost') {
+      exploreGhostSwingUntil = soloClock + 0.55;
+      weaponSwingTimer = 0.28;
+      horrorAudio.playFireSfx();
+      pushSoloNotice('Previewing Relic Cross Strike!', 1.5);
+    } else {
+      exploreAbilityPreviewUntil = soloClock + 2.6;
+      pushSoloNotice(`Previewing ${getSurvivorClassLabel(soloSurvivorRigKind)} ability VFX`, 2.0);
+    }
+  } else if (exp === 'floor') jumpExploreFloor(Number(btn.dataset.floor) as FloorIndex);
+  else if (exp === 'torch') { toggleTorch(); syncExplorePanelUI(true); }
   else if (exp === 'noclip') {
     exploreNoclip = !exploreNoclip;
     sState.vy = 0;
-    syncExplorePanelUI();
+    gState.vy = 0;
+    syncExplorePanelUI(true);
     pushSoloNotice(exploreNoclip ? 'Noclip ON — Space/C to fly across floors' : 'Noclip OFF — normal stair/wall collision', 2.2);
   } else if (exp === 'spawns') {
     exploreShowSpawns = !exploreShowSpawns;
     setExploreSpawnMarkersVisible(exploreShowSpawns);
-    syncExplorePanelUI();
+    syncExplorePanelUI(true);
     pushSoloNotice(exploreShowSpawns ? 'Showing 12 Key & 6 Escape Door spawn slots' : 'Spawn slot markers hidden', 2.2);
   } else if (exp === 'replica') {
     spawnExploreReplica();
   } else if (exp === 'clear_replica') {
     exploreReplica = null;
     clearReplicaRigs();
-    syncExplorePanelUI();
-  } else if (exp === 'rig') {
-    const order: SurvivorClass[] = ['warden', 'veil', 'tracker', 'medic'];
-    soloSurvivorRigKind = order[(order.indexOf(soloSurvivorRigKind) + 1) % order.length];
-    syncExplorePanelUI();
-    pushSoloNotice(`Replica rig set to ${getSurvivorClassLabel(soloSurvivorRigKind)}`, 1.8);
+    syncExplorePanelUI(true);
   }
 });
 
@@ -2779,13 +2953,31 @@ function animate(now: number): void {
   const timeSec = now / 1000;
   lastTime = now;
 
-  if (keys.has('Tab')) keys.delete('Tab');
+  if (keys.has('Tab')) {
+    keys.delete('Tab');
+    if (appMode === 'MAP_EXPLORE') {
+      localHiddenSpotId = null;
+      hiddenYawOffset = 0;
+      activeRole = activeRole === 'survivor' ? 'ghost' : 'survivor';
+      yaw = activeRole === 'ghost' ? soloGhostYaw : soloSurvivorYaw;
+      pitch = 0;
+      syncExplorePanelUI(true);
+      pushSoloNotice(
+        activeRole === 'ghost'
+          ? 'Controlling The Pale Nun (Relic Cross) — press [V] for 3P/Front view'
+          : `Controlling ${SURVIVOR_LABELS[soloSurvivorRigKind]} — press [M] to swap, [V] for 3P/Front view`,
+        2.6
+      );
+    }
+  }
   if (appMode === 'MAP_EXPLORE' && keys.has('KeyM')) {
     keys.delete('KeyM');
     const order: SurvivorClass[] = ['warden', 'veil', 'tracker', 'medic'];
-    soloSurvivorRigKind = order[(order.indexOf(soloSurvivorRigKind) + 1) % order.length];
-    syncExplorePanelUI();
-    pushSoloNotice(`Replica rig: ${getSurvivorClassLabel(soloSurvivorRigKind)} — press [R] to preview 120s clone`, 2.6);
+    const next = order[(order.indexOf(soloSurvivorRigKind) + 1) % order.length];
+    activeRole = 'survivor';
+    setSoloSurvivorRig(next);
+    syncExplorePanelUI(true);
+    pushSoloNotice(`Switched Survivor: ${SURVIVOR_LABELS[next]} ([V] for Front/3P view)`, 2.6);
   }
 
   // Apply light exponential smoothing to right-thumb touch camera deltas for steady micro-aim
@@ -3312,9 +3504,10 @@ function animate(now: number): void {
     queuedAbility = null;
     queuedFire = false;
 
+    const actState = activeRole === 'ghost' ? gState : sState;
     if (queuedInteract) {
       queuedInteract = false;
-      if (localHiddenSpotId) {
+      if (activeRole === 'survivor' && localHiddenSpotId) {
         const spot = HIDING_SPOTS.find((s) => s.id === localHiddenSpotId);
         localHiddenSpotId = null;
         hiddenYawOffset = 0;
@@ -3329,24 +3522,30 @@ function animate(now: number): void {
         }
         horrorAudio.playLockerSfx(false);
       } else {
-        const spot = findNearestHidingSpot(sState.x, sState.y, sState.z, HIDE_INTERACT_RANGE);
-        const door = findNearestDoor(sState.x, sState.y, sState.z, DOOR_INTERACT_RANGE);
-        const spotDist = spot ? Math.hypot(sState.x - spot.x, sState.z - spot.z) : Infinity;
-        const doorDist = door ? Math.hypot(sState.x - door.x, sState.z - door.z) : Infinity;
+        const spotRange = activeRole === 'ghost' ? INSPECT_INTERACT_RANGE : HIDE_INTERACT_RANGE;
+        const spot = findNearestHidingSpot(actState.x, actState.y, actState.z, spotRange);
+        const door = findNearestDoor(actState.x, actState.y, actState.z, DOOR_INTERACT_RANGE);
+        const spotDist = spot ? Math.hypot(actState.x - spot.x, actState.z - spot.z) : Infinity;
+        const doorDist = door ? Math.hypot(actState.x - door.x, actState.z - door.z) : Infinity;
         if (door && doorDist < spotDist) {
           const open = !localOpenDoors.has(door.id);
           if (open) localOpenDoors.add(door.id); else localOpenDoors.delete(door.id);
           horrorAudio.playDoorSfx(open);
         } else if (spot) {
-          localHiddenSpotId = spot.id;
-          hiddenYawOffset = 0;
-          sState.x = spot.insideX;
-          sState.y = spot.insideY;
-          sState.z = spot.insideZ;
-          sState.vy = 0;
-          yaw = spot.yaw;
-          localOpenedSpotId = spot.id;
-          localOpenedSpotTimer = 0.7;
+          if (activeRole === 'survivor') {
+            localHiddenSpotId = spot.id;
+            hiddenYawOffset = 0;
+            sState.x = spot.insideX;
+            sState.y = spot.insideY;
+            sState.z = spot.insideZ;
+            sState.vy = 0;
+            yaw = spot.yaw;
+            localOpenedSpotId = spot.id;
+            localOpenedSpotTimer = 0.7;
+          } else {
+            localOpenedSpotId = spot.id;
+            localOpenedSpotTimer = 1.6;
+          }
           horrorAudio.playLockerSfx(true);
         }
       }
@@ -3360,32 +3559,78 @@ function animate(now: number): void {
     // Auto-expire 120s local Decoy Replica preview
     if (exploreReplica && soloClock * 1000 >= exploreReplica.expiresAt) {
       exploreReplica = null;
-      syncExplorePanelUI();
+      syncExplorePanelUI(true);
       pushSoloNotice('Decoy Replica preview expired (120s).', 2.0);
     }
 
-    // Move freely across all 5 floors (normal stair/wall collision, or free-fly Noclip!)
+    // Move active character (Survivor or Ghost) freely across all 5 floors
     if (!localHiddenSpotId) {
-      const sSpd = sprint ? 7.6 : SURVIVOR_BASE_SPEED;
+      const baseSpd = activeRole === 'ghost' ? GHOST_BASE_SPEED : SURVIVOR_BASE_SPEED;
+      const moveSpd = sprint ? baseSpd * 1.45 : baseSpd;
       if (exploreNoclip) {
-        sState.x = THREE.MathUtils.clamp(sState.x + moveX * sSpd * 1.4 * dt, -22, 22);
-        sState.z = THREE.MathUtils.clamp(sState.z + moveZ * sSpd * 1.4 * dt, -18, 18);
-        sState.y = THREE.MathUtils.clamp(sState.y + moveY * 6.5 * dt, -0.2, 19.2);
-        sState.vy = 0;
+        actState.x = THREE.MathUtils.clamp(actState.x + moveX * moveSpd * 1.25 * dt, -22, 22);
+        actState.z = THREE.MathUtils.clamp(actState.z + moveZ * moveSpd * 1.25 * dt, -18, 18);
+        actState.y = THREE.MathUtils.clamp(actState.y + moveY * 6.5 * dt, -0.2, 19.2);
+        actState.vy = 0;
       } else {
-        stepCharacterPhysics(sState, moveX, 0, moveZ, sSpd, SURVIVOR_RADIUS, dt, false, localOpenDoors);
+        stepCharacterPhysics(
+          actState,
+          moveX,
+          0,
+          moveZ,
+          moveSpd,
+          activeRole === 'ghost' ? GHOST_RADIUS : SURVIVOR_RADIUS,
+          dt,
+          false,
+          localOpenDoors
+        );
       }
     }
+    if (activeRole === 'survivor') soloSurvivorYaw = yaw;
+    else soloGhostYaw = yaw;
     if (localHiddenSpotId) occupiedSpots.add(localHiddenSpotId);
 
-    // Sync optional 120s Decoy Replica hologram clone preview
+    // Sync BOTH live character rigs in Offline Explore so you can switch & inspect every model!
     if (appMode === 'MAP_EXPLORE') {
+      ensureSoloRigs();
+      const sRig = soloSurvivorRig!;
+      const gRig = soloGhostRig!;
+      sRig.group.position.set(sState.x, sState.y, sState.z);
+      sRig.group.rotation.y = yawToModelRotationY(soloSurvivorYaw);
+      sRig.group.scale.set(1, 1, 1);
+      gRig.group.position.set(gState.x, gState.y, gState.z);
+      gRig.group.rotation.y = yawToModelRotationY(soloGhostYaw);
+      gRig.group.scale.set(1, 1, 1);
+
+      const abPreviewOn = soloClock < exploreAbilityPreviewUntil;
+      const gAttackOn = soloClock < exploreGhostSwingUntil;
+      const sSpeed = activeRole === 'survivor' && !localHiddenSpotId ? moveLen * SURVIVOR_BASE_SPEED * (sprint ? 1.4 : 1) : 0;
+      const gSpeed = activeRole === 'ghost' ? moveLen * GHOST_BASE_SPEED * (sprint ? 1.4 : 1) : 0;
+      const showOwnRig = exploreCamMode !== '1p';
+
+      sRig.group.visible = !localHiddenSpotId && (activeRole !== 'survivor' || showOwnRig);
+      gRig.group.visible = activeRole !== 'ghost' || showOwnRig;
+
+      sRig.updateAnimation(sSpeed, timeSec, {
+        targetPos: soloSurvivorRigKind === 'tracker' ? gRig.group.position : null,
+        healActive: soloSurvivorRigKind === 'medic' && abPreviewOn,
+        radarActive: soloSurvivorRigKind === 'tracker' && abPreviewOn,
+        invisibleActive: soloSurvivorRigKind === 'veil' && abPreviewOn,
+        freezeActive: soloSurvivorRigKind === 'warden' && abPreviewOn,
+        isLocal: activeRole === 'survivor' && exploreCamMode === '1p',
+      });
+      gRig.updateAnimation(gSpeed, timeSec, {
+        attacking: gAttackOn,
+        isLocal: activeRole === 'ghost' && exploreCamMode === '1p',
+        viewerDist: exploreCamMode === 'front' ? 3.2 : 5.0,
+      });
+      updateHealedAuraFor('solo_medic', soloSurvivorRigKind === 'medic' && abPreviewOn && sRig.group.visible, sState.x, sState.y, sState.z, timeSec);
       syncReplicaRigs(exploreReplica ? [exploreReplica] : [], 'IN_MATCH', soloClock, timeSec);
     } else {
-      clearReplicaRigs();
+      clearSoloRigs();
     }
 
-    ghostWorldPos = null;
+    ghostWorldPos = soloGhostRig ? soloGhostRig.group.position : null;
     ghostAntiGravNow = false;
     viewerHasKey = false;
     isFrozen = false;
@@ -3393,13 +3638,13 @@ function animate(now: number): void {
     isInvisible = false;
     isWallPhasing = false;
 
-    viewerX = sState.x;
-    viewerY = sState.y;
-    viewerZ = sState.z;
+    viewerX = actState.x;
+    viewerY = actState.y;
+    viewerZ = actState.z;
     viewerYaw = yaw;
     viewerPitch = pitch;
     viewerMoving = moveLen > 0.05;
-    flashlightEnabled = !localHiddenSpotId && localFlashlightToggle;
+    flashlightEnabled = appMode === 'MAP_EXPLORE' && activeRole === 'survivor' && exploreCamMode === '1p' && !localHiddenSpotId && localFlashlightToggle;
     distToGhost = 999;
 
     // Never show combat HP bar, Ghost radar, match end banners, or death overlays in Offline Explore
@@ -3422,7 +3667,7 @@ function animate(now: number): void {
   arena.update(dt, timeSec, viewerPosVec, ghostWorldPos, ghostAntiGravNow, openedSpotId, occupiedSpots, activeOpenDoors, role === 'ghost');
 
   // Ghost weapon viewmodel + reticle (strictly first-person, parented to camera)
-  const showGhostWeapon = role === 'ghost' && (!online || me?.status !== 'DEAD');
+  const showGhostWeapon = role === 'ghost' && (!online || me?.status !== 'DEAD') && (online || exploreCamMode === '1p');
   weaponGroup.visible = showGhostWeapon;
   reticle.style.display = showGhostWeapon && document.pointerLockElement === renderer.domElement ? 'block' : 'none';
   hitMarkerTimer = Math.max(0, hitMarkerTimer - dt);
@@ -3546,6 +3791,47 @@ function animate(now: number): void {
     playerGlow.intensity = 6.5;
     playerGlow.distance = 8;
     playerGlow.decay = 1.5;
+  } else if (appMode === 'MAP_EXPLORE' && exploreCamMode !== '1p') {
+    // Wall-safe Showcase / Third-Person Inspect Camera to view every character & Relic Cross clearly!
+    if (currentFov !== 64) { currentFov = 64; camera.fov = 64; camera.updateProjectionMatrix(); }
+    const focusY = viewerY + (role === 'ghost' ? 1.18 : 1.02);
+    const activeDoorsSet = localOpenDoors;
+    if (exploreCamMode === 'front') {
+      exploreOrbitAngle += dt * 0.28;
+      const orbitYaw = viewerYaw + Math.sin(exploreOrbitAngle) * 0.34;
+      const camDist = 2.65;
+      const targetX = viewerX - Math.sin(orbitYaw) * camDist;
+      const targetZ = viewerZ - Math.cos(orbitYaw) * camDist;
+      const [cx, cy, cz] = clampExploreCamera(viewerX, focusY, viewerZ, targetX, viewerY + 1.42, targetZ, activeDoorsSet);
+      camera.position.set(cx, cy, cz);
+      camera.lookAt(viewerX, focusY, viewerZ);
+      playerGlow.color.setHex(0xfff1dc);
+      playerGlow.position.set(cx, cy + 0.65, cz);
+      playerGlow.intensity = 22;
+      playerGlow.distance = 12;
+      playerGlow.decay = 1.2;
+    } else {
+      const camDist = 2.9;
+      const targetX = viewerX + Math.sin(viewerYaw) * camDist;
+      const targetZ = viewerZ + Math.cos(viewerYaw) * camDist;
+      const targetY = viewerY + 1.95 + Math.sin(-viewerPitch) * 0.5;
+      const [cx, cy, cz] = clampExploreCamera(viewerX, focusY + 0.15, viewerZ, targetX, targetY, targetZ, activeDoorsSet);
+      camera.position.set(cx, cy, cz);
+      camera.lookAt(viewerX, focusY + 0.15, viewerZ);
+      playerGlow.color.setHex(0xfff1dc);
+      playerGlow.position.set((viewerX + cx) * 0.5, cy + 0.4, (viewerZ + cz) * 0.5);
+      playerGlow.intensity = 18;
+      playerGlow.distance = 14;
+      playerGlow.decay = 1.25;
+    }
+    floorLightingRig.quality = gfxTier;
+    updateFloorLightingTransition(floorLightingRig, floorTransitionState, camera.position.y, dt);
+    ambient.color.setHex(0xd8e0ea);
+    ambient.intensity = 0.72;
+    hemi.intensity = Math.max(hemi.intensity, 1.05);
+    ghostFog.density = Math.min(ghostFog.density, 0.022);
+    flashlight.intensity = 0;
+    flashlight.castShadow = false;
   } else {
     const eyeH = role === 'survivor' ? SURVIVOR_EYE_HEIGHT : GHOST_EYE_HEIGHT;
     if (viewerMoving && !floatingNow) {
@@ -3723,7 +4009,7 @@ function animate(now: number): void {
   const hudPing = pingTag ? ` • ${pingTag}` : '';
   const nextHudText = online
     ? `ONLINE 4v1${hudPing} • ${FLOOR_NAMES[floorNum]} (y=${viewerY.toFixed(1)}m)\nRole: ${role.toUpperCase()}${classTag}${stateTag}`
-    : `MAP EXPLORE (OFFLINE) • ${FLOOR_NAMES[floorNum]} (y=${viewerY.toFixed(1)}m)\nMode: Free Roam${exploreNoclip ? ' [NOCLIP]' : ''}${activeSpot ? ' [HIDDEN]' : ''}`;
+    : `OFFLINE SHOWCASE • ${FLOOR_NAMES[floorNum]} (y=${viewerY.toFixed(1)}m)\nChar: ${role === 'ghost' ? 'THE PALE NUN (Relic Cross)' : SURVIVOR_LABELS[soloSurvivorRigKind]} • View: ${exploreCamMode.toUpperCase()}${exploreNoclip ? ' [NOCLIP]' : ''}`;
   if (nextHudText !== lastHudText) {
     lastHudText = nextHudText;
     hud.textContent = nextHudText;
@@ -3740,16 +4026,24 @@ function animate(now: number): void {
   if (appMode === 'MAP_EXPLORE') {
     const repLeft = exploreReplica ? Math.max(0, exploreReplica.expiresAt / 1000 - soloClock) : 0;
     nextAbilityHtml =
+      `<div class="er-ability-card" style="border-color:#a78bfa">` +
+        `<b style="color:#ddd6fe">Tab — ${role === 'ghost' ? 'Switch to Survivor' : 'Switch to The Pale Nun'}</b>` +
+        `<span>M: Swap Survivor (${getSurvivorClassLabel(soloSurvivorRigKind)})</span>` +
+      `</div>` +
+      `<div class="er-ability-card" style="border-color:#38bdf8">` +
+        `<b style="color:#7dd3fc">V — Camera (${exploreCamMode.toUpperCase()})</b>` +
+        `<span>1P / 3P / FRONT inspect view</span>` +
+      `</div>` +
       `<div class="er-ability-card" style="border-color:#2dd4bf">` +
-        `<b style="color:#5eead4">F — Door / Hiding Spot</b>` +
-        `<span>Open doors or test lockers</span>` +
+        `<b style="color:#5eead4">${role === 'ghost' ? 'LMB — Swing Relic Cross' : 'E — Preview Class VFX'}</b>` +
+        `<span>F: Door / Locker</span>` +
       `</div>` +
       `<button type="button" data-action="torch" class="er-ability-torch${localFlashlightToggle ? ' on' : ''}">` +
         `[T] TORCH: <b>${localFlashlightToggle ? 'ON' : 'OFF'}</b>` +
       `</button>` +
       `<div class="er-ability-card" style="border-color:${repLeft > 0 ? '#8ffcff' : '#334155'}">` +
-        `<b style="color:#8ffcff">3 / R — Clone Preview (${getSurvivorClassLabel(soloSurvivorRigKind)})</b>` +
-        `<span>${repLeft > 0 ? `ACTIVE ${Math.floor(repLeft / 60)}:${Math.floor(repLeft % 60).toString().padStart(2, '0')}` : 'Press R or panel • M: swap rig'}</span>` +
+        `<b style="color:#8ffcff">3 / R — Clone Preview</b>` +
+        `<span>${repLeft > 0 ? `ACTIVE ${Math.floor(repLeft / 60)}:${Math.floor(repLeft % 60).toString().padStart(2, '0')}` : '120s hologram clone'}</span>` +
       `</div>`;
   } else if (role === 'survivor') {
     const sClass = online && me?.survivorClass ? me.survivorClass : soloSurvivorRigKind;
@@ -3850,10 +4144,12 @@ function animate(now: number): void {
             `</div>`
           : '') +
         `<div class="er-touch-row">` +
-          `<button type="button" class="er-tbtn amber${localFlashlightToggle ? ' active' : ''}" data-action="light" aria-label="Toggle Flashlight">LIGHT<small>${localFlashlightToggle ? 'ON' : 'OFF'}</small></button>` +
+          `<button type="button" class="er-tbtn ghost-ab" data-action="explore_swap" aria-label="Switch Character">CHAR<small>${role === 'ghost' ? 'NUN' : getSurvivorClassLabel(soloSurvivorRigKind).slice(0, 4)}</small></button>` +
+          `<button type="button" class="er-tbtn" data-action="explore_cam" aria-label="Switch Camera View">CAM<small>${exploreCamMode.toUpperCase()}</small></button>` +
           `<button type="button" class="er-tbtn${exploreNoclip ? ' active' : ''}" data-action="noclip" aria-label="Toggle Noclip">FLY<small>${exploreNoclip ? 'ON' : 'OFF'}</small></button>` +
         `</div>` +
         `<div class="er-touch-row">` +
+          `<button type="button" class="er-tbtn amber${localFlashlightToggle ? ' active' : ''}" data-action="light" aria-label="Toggle Flashlight">LIGHT<small>${localFlashlightToggle ? 'ON' : 'OFF'}</small></button>` +
           `<button type="button" class="er-tbtn clone${repLeft > 0 ? ' active' : ''}" data-action="replica" aria-label="Decoy Replica Preview">CLONE<small>${repSub}</small></button>` +
           `<button type="button" class="er-tbtn primary surv-use" data-action="interact" aria-label="Interact">USE<small>F</small></button>` +
         `</div>`;
