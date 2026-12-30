@@ -2207,329 +2207,6 @@ export function createVeilShinobiRig(): CharacterRig {
   return rigHandle;
 }
 
-// ---------- WARDEN ROBO-CAT RIG (Freeze Ghost Survivor — blue cat, red collar, gold bell, 4D pocket!) ----------
-
-function createRoboCatFaceTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const [c, ctx] = makeCanvas(size);
-
-  // Clean bright white face mask
-  ctx.fillStyle = '#f8fafc';
-  ctx.fillRect(0, 0, size, size);
-
-  // Subtle soft cheek shade
-  const shade = ctx.createRadialGradient(128, 128, 30, 128, 128, 130);
-  shade.addColorStop(0, 'rgba(255,255,255,0)');
-  shade.addColorStop(1, 'rgba(203,213,225,0.45)');
-  ctx.fillStyle = shade;
-  ctx.fillRect(0, 0, size, size);
-
-  // Tall white oval eyes with black outlines (left open with glint, right playful wink!)
-  for (const side of [-1, 1]) {
-    const ex = 128 + side * 26;
-    const ey = 66;
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.ellipse(ex, ey, 25, 34, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    if (side === -1) {
-      // Open bright eye + glossy glint
-      ctx.fillStyle = '#0f172a';
-      ctx.beginPath();
-      ctx.ellipse(ex + 6, ey + 6, 9, 14, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(ex + 9, ey + 1, 3.8, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      // Playful cheerful wink arc
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 5;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.arc(ex - 6, ey + 14, 13, Math.PI * 1.15, Math.PI * 1.85);
-      ctx.stroke();
-    }
-  }
-
-  // Vertical philtrum line below nose
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 3.2;
-  ctx.beginPath();
-  ctx.moveTo(128, 108);
-  ctx.lineTo(128, 148);
-  ctx.stroke();
-
-  // Wide joyful open red mouth + orange tongue
-  ctx.fillStyle = '#d42020';
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(58, 140);
-  ctx.quadraticCurveTo(128, 162, 198, 140);
-  ctx.quadraticCurveTo(192, 232, 128, 232);
-  ctx.quadraticCurveTo(64, 232, 58, 140);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Orange rounded tongue inside mouth
-  ctx.fillStyle = '#f97316';
-  ctx.beginPath();
-  ctx.ellipse(128, 212, 42, 22, 0, Math.PI, Math.PI * 2, false);
-  ctx.quadraticCurveTo(128, 232, 86, 212);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = '#7c2d12';
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-
-  // 3 whiskers per cheek
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 3;
-  ctx.lineCap = 'round';
-  for (const side of [-1, 1]) {
-    for (let w = -1; w <= 1; w++) {
-      ctx.beginPath();
-      ctx.moveTo(128 + side * 40, 114 + w * 12);
-      ctx.lineTo(128 + side * 102, 114 + w * 22);
-      ctx.stroke();
-    }
-  }
-
-  return toTex(c, true, false);
-}
-
-function createBellyPocketTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const [c, ctx] = makeCanvas(size);
-  ctx.fillStyle = '#f8fafc';
-  ctx.fillRect(0, 0, size, size);
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 6;
-  // Iconic semicircular front pocket
-  ctx.beginPath();
-  ctx.arc(128, 126, 86, 0, Math.PI, false);
-  ctx.closePath();
-  ctx.stroke();
-  return toTex(c, true, false);
-}
-
-/**
- * Friendly Blue Robot Cat rig for the Warden (Ghost Freeze) Survivor class:
- * Sky-blue rounded body & head, white face with wink & whiskers, red nose,
- * red collar + golden bell (flares icy cyan when freezing!), white belly pocket,
- * round white ball hands/feet, red tail, and frost stasis ring VFX.
- */
-export function createWardenRoboCatRig(): CharacterRig {
-  const group = new THREE.Group();
-  const bodyPivot = new THREE.Group();
-  group.add(bodyPivot);
-
-  const blueMat = new THREE.MeshPhysicalMaterial({ color: 0x0a84cc, roughness: 0.36, sheen: 0.3, sheenColor: new THREE.Color(0x93c5fd) });
-  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.42 });
-  const redMat = new THREE.MeshPhysicalMaterial({ color: 0xd92121, roughness: 0.28, sheen: 0.25 });
-  const goldPBR = getScratchedGoldPBR();
-  const bellMat = new THREE.MeshStandardMaterial({
-    map: goldPBR.map,
-    roughnessMap: goldPBR.roughnessMap,
-    color: 0xfacc15,
-    metalness: 0.85,
-    roughness: 0.24,
-    emissive: 0x5c4200,
-    emissiveIntensity: 0.2,
-  });
-  const faceMat = new THREE.MeshStandardMaterial({ map: createRoboCatFaceTexture(), roughness: 0.38 });
-  const pocketMat = new THREE.MeshStandardMaterial({ map: createBellyPocketTexture(), roughness: 0.42 });
-  const darkLineMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
-
-  // Rounded blue chubby torso
-  const torso = new THREE.Mesh(new THREE.SphereGeometry(0.42, 20, 16), blueMat);
-  torso.scale.set(1.0, 1.08, 0.9);
-  torso.position.set(0, 0.78, 0);
-  bodyPivot.add(torso);
-
-  // White belly circle + 4D pocket curved smoothly across front
-  const belly = new THREE.Mesh(
-    new THREE.SphereGeometry(0.32, 16, 12, -Math.PI * 0.4, Math.PI * 0.8, Math.PI * 0.16, Math.PI * 0.68),
-    pocketMat
-  );
-  belly.rotation.y = Math.PI / 2;
-  belly.position.set(0, 0.76, 0.12);
-  bodyPivot.add(belly);
-
-  // Bright red collar + golden bell (flares icy cyan when freezing Ghost!)
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.055, 10, 22), redMat);
-  collar.rotation.x = Math.PI / 2;
-  collar.position.set(0, 1.15, 0.02);
-  bodyPivot.add(collar);
-
-  const bellGroup = new THREE.Group();
-  bellGroup.position.set(0, 1.04, 0.36);
-  const bell = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 12), bellMat);
-  bellGroup.add(bell);
-  const bellBand = new THREE.Mesh(new THREE.TorusGeometry(0.106, 0.014, 6, 16), darkLineMat);
-  bellBand.rotation.x = Math.PI / 2;
-  bellBand.position.y = 0.01;
-  bellGroup.add(bellBand);
-  const bellDot = new THREE.Mesh(new THREE.SphereGeometry(0.026, 6, 6), darkLineMat);
-  bellDot.position.set(0, -0.055, 0.095);
-  bellGroup.add(bellDot);
-  bodyPivot.add(bellGroup);
-
-  // Little round red tail on back
-  const tail = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), redMat);
-  tail.position.set(0, 0.56, -0.4);
-  bodyPivot.add(tail);
-
-  // Iconic big round blue head + white face mask + glossy red nose
-  const headPivot = new THREE.Group();
-  headPivot.position.set(0, 1.56, 0.02);
-  bodyPivot.add(headPivot);
-
-  const headBlue = new THREE.Mesh(new THREE.SphereGeometry(0.49, 24, 20), blueMat);
-  headBlue.scale.set(1.06, 0.96, 0.96);
-  headPivot.add(headBlue);
-
-  const faceDome = new THREE.Mesh(
-    new THREE.SphereGeometry(0.435, 22, 18, -Math.PI * 0.42, Math.PI * 0.84, Math.PI * 0.14, Math.PI * 0.72),
-    faceMat
-  );
-  faceDome.rotation.y = Math.PI / 2;
-  faceDome.position.set(0, -0.02, 0.095);
-  headPivot.add(faceDome);
-
-  // Glossy bright red ball nose
-  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10), redMat);
-  nose.position.set(0, 0.05, 0.51);
-  headPivot.add(nose);
-  const noseGlint = new THREE.Mesh(new THREE.SphereGeometry(0.02, 6, 6), whiteMat);
-  noseGlint.position.set(0.024, 0.075, 0.57);
-  headPivot.add(noseGlint);
-
-  // Stubby blue arms with round white ball hands
-  const makeCatArm = (side: -1 | 1) => {
-    const p = new THREE.Group();
-    p.position.set(side * 0.38, 0.96, 0.04);
-    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.115, 0.36, 10), blueMat);
-    arm.position.set(side * 0.12, -0.08, 0.04);
-    arm.rotation.z = side * 0.9;
-    p.add(arm);
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 10), whiteMat);
-    hand.position.set(side * 0.28, -0.18, 0.06);
-    p.add(hand);
-    bodyPivot.add(p);
-    return p;
-  };
-  const leftArmPivot = makeCatArm(-1);
-  const rightArmPivot = makeCatArm(1);
-
-  // Short blue legs + oval flat white feet
-  const makeCatLeg = (side: -1 | 1) => {
-    const p = new THREE.Group();
-    p.position.set(side * 0.2, 0.42, 0);
-    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.12, 0.26, 10), blueMat);
-    leg.position.y = -0.13;
-    p.add(leg);
-    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), whiteMat);
-    foot.scale.set(0.95, 0.58, 1.35);
-    foot.position.set(0, -0.31, 0.06);
-    p.add(foot);
-    bodyPivot.add(p);
-    return p;
-  };
-  const leftLegPivot = makeCatLeg(-1);
-  const rightLegPivot = makeCatLeg(1);
-
-  // Expanding cyan frost stasis ring + ice crystal motes when freezing the Ghost!
-  const freezeRingMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
-    transparent: true,
-    opacity: 0,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-  const freezeRing = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.78, 28), freezeRingMat);
-  freezeRing.rotation.x = -Math.PI / 2;
-  freezeRing.position.y = 0.05;
-  freezeRing.visible = false;
-  group.add(freezeRing);
-
-  const iceCount = 24;
-  const icePos = new Float32Array(iceCount * 3);
-  const iceRng = mulberry32(9909);
-  for (let i = 0; i < iceCount; i++) {
-    const a = iceRng() * Math.PI * 2;
-    const r = 0.45 + iceRng() * 1.1;
-    icePos[i * 3] = Math.cos(a) * r;
-    icePos[i * 3 + 1] = 0.15 + iceRng() * 2.0;
-    icePos[i * 3 + 2] = Math.sin(a) * r;
-  }
-  const iceGeo = new THREE.BufferGeometry();
-  iceGeo.setAttribute('position', new THREE.BufferAttribute(icePos, 3));
-  const iceMat = new THREE.PointsMaterial({
-    color: 0x7dd3fc,
-    size: 0.22,
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-  const icePoints = new THREE.Points(iceGeo, iceMat);
-  icePoints.visible = false;
-  group.add(icePoints);
-
-  applyShadows(bodyPivot);
-  let freezeFlare = 0;
-  const goldEmissive = new THREE.Color(0x5c4200);
-  const iceEmissive = new THREE.Color(0x38bdf8);
-  const characterAccent = createCharacterAccent(group, 0x38bdf8, 0.56);
-
-  return {
-    group,
-    updateAnimation(speed, timeSec, optsOrTarget) {
-      const freezing = Boolean(optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) && optsOrTarget.freezeActive);
-      freezeFlare = THREE.MathUtils.lerp(freezeFlare, freezing ? 1.0 : 0.0, freezing ? 0.25 : 0.08);
-      characterAccent.update(timeSec, speed, freezeFlare);
-
-      const bounce = speed > 0.2 ? Math.abs(Math.sin(timeSec * 10)) * 0.11 : Math.abs(Math.sin(timeSec * 2.4)) * 0.025;
-      bodyPivot.position.y = bounce;
-      const swing = speed > 0.2 ? Math.sin(timeSec * 10) * 0.55 : 0;
-      leftLegPivot.rotation.x = swing;
-      rightLegPivot.rotation.x = -swing;
-      leftArmPivot.rotation.x = -swing * 0.5 - freezeFlare * 0.65;
-      rightArmPivot.rotation.x = swing * 0.5 - freezeFlare * 0.65;
-      headPivot.rotation.z = Math.sin(timeSec * 2.0) * 0.06;
-      bellGroup.rotation.z = Math.sin(timeSec * (freezeFlare > 0.1 ? 18 : 3.5)) * (0.08 + freezeFlare * 0.25);
-
-      bellMat.emissive.copy(goldEmissive).lerp(iceEmissive, freezeFlare);
-      bellMat.emissiveIntensity = 0.2 + freezeFlare * 2.6;
-
-      freezeRing.visible = freezeFlare > 0.03;
-      icePoints.visible = freezeFlare > 0.03;
-      if (freezeFlare > 0.03) {
-        const cycle = (timeSec * 1.1) % 1.0;
-        const sc = 0.8 + cycle * 6.5;
-        freezeRing.scale.set(sc, sc, 1);
-        freezeRingMat.opacity = (1 - cycle) * 0.65 * freezeFlare;
-        iceMat.opacity = freezeFlare * 0.9;
-        icePoints.rotation.y = timeSec * 1.6;
-      }
-    },
-    dispose() {
-      characterAccent.dispose();
-      iceGeo.dispose();
-      iceMat.dispose();
-      freezeRing.geometry.dispose();
-      freezeRingMat.dispose();
-    },
-  };
-}
-
 // ---------- WARDEN GOJO GLB RIG (/models/gojo.glb) ----------
 
 let wardenGojoAssetPromise: Promise<GLTF | null> | null = null;
@@ -2547,7 +2224,10 @@ function getWardenGojoAsset(): Promise<GLTF | null> {
   return wardenGojoAssetPromise;
 }
 
-/** Warden survivor rendered from the supplied Gojo GLB, with the existing freeze VFX. */
+// Warm Gojo GLB once on module load
+void getWardenGojoAsset();
+
+/** Gojo survivor (wire key: 'warden') rendered from /models/gojo.glb, with the freeze VFX. */
 export function createWardenGojoRig(): CharacterRig {
   const group = new THREE.Group();
   const modelRoot = new THREE.Group();
@@ -2616,15 +2296,26 @@ export function createWardenGojoRig(): CharacterRig {
     cloned.traverse((node) => {
       const mesh = node as THREE.Mesh;
       if (!mesh.isMesh) return;
+      mesh.userData.isSharedAsset = true;
       mesh.castShadow = !group.userData.isReplica;
       mesh.receiveShadow = !group.userData.isReplica;
 
       const sourceMaterials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       const clonedMaterials = sourceMaterials.map((source) => {
         const material = source.clone() as THREE.MeshStandardMaterial;
-        if ('map' in material && material.map) {
+        if (material.map) {
           material.map.colorSpace = THREE.SRGBColorSpace;
           material.map.anisotropy = characterAnisotropyCap;
+        }
+        if (material.emissiveMap) {
+          material.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+          material.emissiveMap.anisotropy = characterAnisotropyCap;
+        }
+        for (const lin of [material.roughnessMap, material.metalnessMap, material.normalMap]) {
+          if (lin) {
+            lin.colorSpace = THREE.NoColorSpace;
+            lin.anisotropy = characterAnisotropyCap;
+          }
         }
         material.transparent = false;
         material.opacity = 1;
