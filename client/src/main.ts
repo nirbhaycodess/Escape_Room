@@ -716,7 +716,7 @@ camera.add(flashlight.target);
 
 type PlayerRigEntry = { rig: CharacterRig; role: 'survivor' | 'ghost'; key: string; nameplate: THREE.Sprite };
 const playerRigs = new Map<string, PlayerRigEntry>();
-type ReplicaRigEntry = { rig: CharacterRig; fadeUntil: number };
+type ReplicaRigEntry = { rig: CharacterRig; fadeUntil: number; nameplate: THREE.Sprite };
 const replicaRigs = new Map<string, ReplicaRigEntry>();
 let latestRoom: RoomSnapshot | null = null;
 const localSmoothPos = new THREE.Vector3(SURVIVOR_SPAWNS[0].x, SURVIVOR_SPAWNS[0].y, SURVIVOR_SPAWNS[0].z);
@@ -776,7 +776,8 @@ function clearPlayerRigs(): void {
 }
 
 function setReplicaOpacity(rig: CharacterRig, opacity: number): void {
-  const clamped = Math.max(0, Math.min(0.7, opacity));
+  const clamped = Math.max(0, Math.min(1, opacity));
+  const fading = clamped < 0.99;
   rig.group.traverse((obj) => {
     if (obj.userData?.isVfx) {
       obj.visible = false;
@@ -786,14 +787,26 @@ function setReplicaOpacity(rig: CharacterRig, opacity: number): void {
     if (!mesh.isMesh) return;
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const material of materials) {
-      material.transparent = true;
-      material.opacity = clamped;
+      const origTransparent = Boolean(material.userData?.origTransparent);
+      const origOpacity = typeof material.userData?.origOpacity === 'number' ? material.userData.origOpacity : 1;
+      const origDepthWrite = typeof material.userData?.origDepthWrite === 'boolean' ? material.userData.origDepthWrite : true;
+      if (fading) {
+        material.transparent = true;
+        material.opacity = origOpacity * clamped;
+      } else {
+        material.transparent = origTransparent;
+        material.opacity = origOpacity;
+        material.depthWrite = origDepthWrite;
+      }
     }
   });
 }
 
 function disposeReplicaEntry(entry: ReplicaRigEntry): void {
   scene.remove(entry.rig.group);
+  entry.nameplate.material.map?.dispose();
+  entry.nameplate.material.dispose();
+  scene.remove(entry.nameplate);
   const disposedMats = new Set<THREE.Material>();
   entry.rig.group.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -828,7 +841,7 @@ function clearReplicaRigs(): void {
   replicaRigs.clear();
 }
 
-function syncReplicaRigs(replicas: DecoyReplica[], phase: RoomSnapshot['phase'], serverTime: number, timeSec: number): void {
+function syncReplicaRigs(replicas: DecoyReplica[], phase: RoomSnapshot['phase'], _serverTime: number, timeSec: number): void {
   if (phase !== 'IN_MATCH') {
     clearReplicaRigs();
     return;
@@ -843,27 +856,31 @@ function syncReplicaRigs(replicas: DecoyReplica[], phase: RoomSnapshot['phase'],
       const rig = createRigForSurvivorClass(replica.survivorClass);
       applyReplicaVisual(rig);
       scene.add(rig.group);
-      entry = { rig, fadeUntil: 0 };
+      const nameplate = createNameplate(replica.ownerName || 'Survivor', 'survivor');
+      entry = { rig, fadeUntil: 0, nameplate };
       replicaRigs.set(replica.id, entry);
     }
     entry.fadeUntil = 0;
     entry.rig.group.visible = true;
     entry.rig.group.position.set(replica.x, replica.y, replica.z);
     entry.rig.group.rotation.y = yawToModelRotationY(replica.yaw);
-    // Gentle stationary idle hover/breathing (speed strictly 0)
-    entry.rig.group.scale.setScalar(1 + Math.sin(timeSec * 2.2 + replica.id.length) * 0.01);
+    // Match a real standing Survivor exactly (scale 1, solid opaque, real nameplate, idle animation)
+    entry.rig.group.scale.set(1, 1, 1);
     entry.rig.updateAnimation(0, timeSec, { targetPos: null, healActive: false });
-    const secondsLeft = Math.max(0, replica.expiresAt / 1000 - serverTime);
-    const pulse = 0.88 + Math.sin(timeSec * 6.5 + replica.x) * 0.08;
-    setReplicaOpacity(entry.rig, 0.62 * pulse * (secondsLeft < 1 ? secondsLeft : 1));
+    entry.nameplate.visible = true;
+    entry.nameplate.position.set(replica.x, replica.y + 2.55, replica.z);
+    entry.nameplate.material.opacity = 1;
+    setReplicaOpacity(entry.rig, 1.0);
   }
 
   for (const [id, entry] of replicaRigs) {
     if (seen.has(id)) continue;
     if (entry.fadeUntil <= 0) entry.fadeUntil = timeSec + 0.7;
     const remaining = Math.max(0, entry.fadeUntil - timeSec);
-    setReplicaOpacity(entry.rig, 0.62 * (remaining / 0.7));
-    entry.rig.group.scale.setScalar(1 + (1 - remaining / 0.7) * 0.18);
+    const k = remaining / 0.7;
+    setReplicaOpacity(entry.rig, k);
+    entry.nameplate.material.opacity = k;
+    entry.rig.group.scale.setScalar(1 + (1 - k) * 0.14);
     if (remaining <= 0) {
       disposeReplicaEntry(entry);
       replicaRigs.delete(id);
@@ -1299,7 +1316,7 @@ const buildCodexHTML = (prefix: string) => `
     <div class="er-guide-box surv">
       <h4>Decoy Replica &amp; Controls</h4>
       <ul class="er-guide-list">
-        <li><strong>Decoy Replica</strong> (<span class="er-keycap">3</span> / <span class="er-keycap">R</span>): Spawns an exact hologram clone of your rig at your spot for <strong>2:00 (120s)</strong> to fool The Pale Nun.</li>
+        <li><strong>Decoy Replica</strong> (<span class="er-keycap">3</span> / <span class="er-keycap">R</span>): Spawns an identical life-like clone of your rig at your spot for <strong>2:00 (120s)</strong> to fool The Pale Nun.</li>
         <li><strong>Hide / Key / Door</strong> (<span class="er-keycap">F</span>) &bull; <strong>Flashlight</strong> (<span class="er-keycap">T</span>) &bull; <strong>Sprint</strong> (<span class="er-keycap">Shift</span>).</li>
       </ul>
     </div>
@@ -3666,8 +3683,12 @@ function animate(now: number): void {
   viewerPosVec.set(viewerX, viewerY, viewerZ);
   arena.update(dt, timeSec, viewerPosVec, ghostWorldPos, ghostAntiGravNow, openedSpotId, occupiedSpots, activeOpenDoors, role === 'ghost');
 
-  // Ghost weapon viewmodel + reticle (strictly first-person, parented to camera)
-  const showGhostWeapon = role === 'ghost' && (!online || me?.status !== 'DEAD') && (online || exploreCamMode === '1p');
+  // Ghost weapon viewmodel + reticle (strictly 1P Ghost camera only — never visible to Survivors or in 3P/FRONT/LOBBY!)
+  const showGhostWeapon =
+    role === 'ghost' &&
+    appMode !== 'LOBBY' &&
+    (!online || me?.status !== 'DEAD') &&
+    (online || exploreCamMode === '1p');
   weaponGroup.visible = showGhostWeapon;
   reticle.style.display = showGhostWeapon && document.pointerLockElement === renderer.domElement ? 'block' : 'none';
   hitMarkerTimer = Math.max(0, hitMarkerTimer - dt);
@@ -4080,7 +4101,7 @@ function animate(now: number): void {
       `<div class="er-ability-card" style="border-color:${replicaSeconds > 0 ? '#8ffcff' : '#334155'}">` +
         `<b style="color:#8ffcff">3 / R — Decoy Replica</b>` +
         `<span>${replicaSeconds > 0 ? 'Active for ' + Math.ceil(replicaSeconds) + 's' : '1 active replica • 35s cooldown'} • ${replicaState}</span>` +
-        `<small>Spawn a still hologram copy here for 2 minutes to confuse the Ghost.</small>` +
+        `<small>Spawn an identical decoy clone here for 2 minutes to confuse the Ghost.</small>` +
       `</div>`;
   } else {
     const sync = online ? network.getGhostAbilitySync() : null;

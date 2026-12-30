@@ -90,16 +90,14 @@ export function updateReplicaShaderTime(timeSec: number): void {
   replicaUniformTime.value = timeSec;
 }
 
-const REPLICA_OVERLAP_NAME_RE = /wing|feather|ribbon|hair|lock|robe|skirt|hem|cape|scarf|halo|sash|coat|tail/i;
-
 /**
- * Apply a spectral hologram material pass to a newly-created (or freshly GLB-upgraded)
- * Survivor rig so every Decoy Replica keeps the owner's exact silhouette, wings, hair,
- * ribbons, and gear while reading clearly as a translucent decoy.
+ * Keep every Decoy Replica visually identical to its owning Survivor:
+ * full solid opaque PBR colors, real textures, shadows, idle breathing pose,
+ * and zero hologram tint/scanlines/transparency. Clones materials uniquely so
+ * fade-out & disposal never mutate live players' shared materials.
  */
 export function applyReplicaVisual(rig: CharacterRig): void {
   rig.group.userData.isReplica = true;
-  const spectralTint = new THREE.Color(0x73e6df);
   const trackedClones = (rig.group.userData.replicaClonedMats as THREE.Material[] | undefined) ?? [];
   rig.group.userData.replicaClonedMats = trackedClones;
 
@@ -110,72 +108,25 @@ export function applyReplicaVisual(rig: CharacterRig): void {
     }
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
-    mesh.castShadow = false;
-    mesh.receiveShadow = false;
+    // Cast & receive real shadows just like a live standing Survivor
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
 
     const sourceMaterials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    const isOverlapPart = REPLICA_OVERLAP_NAME_RE.test(mesh.name || '') || REPLICA_OVERLAP_NAME_RE.test(obj.parent?.name || '');
-
-    mesh.material = sourceMaterials.map((source) => {
+    const wasArray = Array.isArray(mesh.material);
+    const nextMats = sourceMaterials.map((source) => {
       if (source.userData?.isReplicaClone) {
         return source;
       }
-      const material = source.clone() as THREE.Material & {
-        color?: THREE.Color;
-        emissive?: THREE.Color;
-        emissiveIntensity?: number;
-        onBeforeCompile?: (shader: THREE.WebGLProgramParametersWithUniforms) => void;
-        customProgramCacheKey?: () => string;
-      };
+      const material = source.clone();
       material.userData.isReplicaClone = true;
-      material.transparent = true;
-      material.opacity = 0.62;
-      // Disable depthWrite on overlapping wings/robes/hair/ribbons to eliminate z-fighting
-      material.depthWrite = !isOverlapPart && !source.transparent;
-      if (material.color instanceof THREE.Color) material.color.lerp(spectralTint, 0.34);
-      if (material.emissive instanceof THREE.Color) {
-        material.emissive.lerp(spectralTint, 0.36);
-        material.emissiveIntensity = Math.min(Math.max(material.emissiveIntensity ?? 0.2, 0.26), 0.58);
-      }
-
-      if (material instanceof THREE.MeshStandardMaterial || material instanceof THREE.MeshPhysicalMaterial) {
-        material.customProgramCacheKey = () => 'escape-room-replica-holo-v1';
-        material.onBeforeCompile = (shader) => {
-          shader.uniforms.uReplicaTime = replicaUniformTime;
-          shader.vertexShader = shader.vertexShader
-            .replace(
-              '#include <common>',
-              '#include <common>\nvarying vec3 vReplicaWorldPos;\nvarying vec3 vReplicaWorldNormal;'
-            )
-            .replace(
-              '#include <worldpos_vertex>',
-              '#include <worldpos_vertex>\nvReplicaWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvReplicaWorldNormal = normalize(mat3(modelMatrix) * objectNormal);'
-            );
-          shader.fragmentShader = shader.fragmentShader
-            .replace(
-              '#include <common>',
-              '#include <common>\nuniform float uReplicaTime;\nvarying vec3 vReplicaWorldPos;\nvarying vec3 vReplicaWorldNormal;'
-            )
-            .replace(
-              '#include <dithering_fragment>',
-              `vec3 rView = normalize(cameraPosition - vReplicaWorldPos);
-               float rRim = pow(1.0 - max(dot(normalize(vReplicaWorldNormal), rView), 0.0), 2.4);
-               float rScan = 0.5 + 0.5 * sin(vReplicaWorldPos.y * 26.0 - uReplicaTime * 5.2);
-               float rBand = 0.06 + 0.14 * rScan;
-               gl_FragColor.rgb += vec3(0.32, 0.90, 0.86) * (rRim * 0.55 + rBand * 0.42);
-               #include <dithering_fragment>`
-            );
-        };
-        material.needsUpdate = true;
-      }
-
+      material.userData.origTransparent = source.transparent;
+      material.userData.origOpacity = source.opacity;
+      material.userData.origDepthWrite = source.depthWrite;
       trackedClones.push(material);
       return material;
     });
-
-    if (isOverlapPart) {
-      mesh.renderOrder = 2;
-    }
+    mesh.material = wasArray ? nextMats : nextMats[0];
   });
 }
 
@@ -692,17 +643,6 @@ export function createNunGhostRig(): CharacterRig {
   const bodyPivot = new THREE.Group();
   group.add(bodyPivot);
 
-  // Gothic Flared-Tip Relic Cross socket attached to Hand_R bone (or bodyPivot right-hand socket on static GLB)
-  const weaponSocket = new THREE.Group();
-  const relicCross = createRelicCrossWeapon(1.0);
-  relicCross.group.position.set(0, 0, 0);
-  // Orient so upper shaft sits in grip and long pointed bottom pike angles menacingly forward
-  relicCross.group.rotation.set(Math.PI * 0.62, 0.16, -0.12);
-  weaponSocket.add(relicCross.group);
-  weaponSocket.position.set(0.36, 1.08, -0.28);
-  bodyPivot.add(weaponSocket);
-  let weaponAttachedToBone = false;
-
   const smoke = createSmokeTrail(0x2d3336);
   group.add(smoke.points);
 
@@ -784,13 +724,6 @@ export function createNunGhostRig(): CharacterRig {
     wrapper.add(cloned);
 
     cloned.traverse((node) => {
-      // Attach Relic Cross to right hand/wrist bone if the loaded GLB provides a skeleton
-      if (!weaponAttachedToBone && /hand[._ -]?r|righthand|wrist[._ -]?r|r_hand/i.test(node.name || '')) {
-        weaponAttachedToBone = true;
-        weaponSocket.position.set(0, 0, 0);
-        weaponSocket.scale.setScalar(1 / Math.max(0.05, scale));
-        node.add(weaponSocket);
-      }
       const mesh = node as THREE.Mesh;
       if (!mesh.isMesh) return;
       mesh.userData.isSharedAsset = true;
@@ -883,8 +816,6 @@ export function createNunGhostRig(): CharacterRig {
       for (const hm of headMeshes) {
         hm.visible = !isLocal;
       }
-      // Hide third-person Relic Cross on the local Ghost camera so only the FP viewmodel renders
-      weaponSocket.visible = !isLocal;
 
       if (mixer) {
         if (isAttacking) fadeToGhostState('attack', 1.15);
@@ -894,103 +825,94 @@ export function createNunGhostRig(): CharacterRig {
         if (!isFrozen) mixer.update(dt);
       }
 
-      const breath = Math.sin(timeSec * 1.9) * 0.018;
-      const burst = !isFrozen && Math.sin(timeSec * 13.7) > 0.965 ? Math.sin(timeSec * 97.0) * 0.12 : 0;
+      // Smooth, grounded, jitter-free eerie glide (zero random twitch bursts or flashlight shake!)
+      const lerpK = Math.min(1, dt * 8.0);
+      let targetPosY = 0.02;
+      let targetRotX = 0;
+      let targetRotY = 0;
+      let targetRotZ = 0;
+      let targetScaleY = 1;
+      let targetAuraHex = 0x991b1b;
+      let targetAuraOpacity = 0.36;
 
       if (isFrozen) {
-        bodyPivot.position.y = 0.04;
-        bodyPivot.rotation.set(0, 0, 0);
-        bodyPivot.scale.set(1, 1, 1);
-        auraMat.color.setHex(0x38bdf8);
-        auraMat.opacity = 0.55;
-        relicCross.group.rotation.set(Math.PI * 0.62, 0.16, -0.12);
-        relicCross.setPulse(0.82, 0x38bdf8);
+        targetPosY = 0.02;
+        targetAuraHex = 0x38bdf8;
+        targetAuraOpacity = 0.52;
       } else if (isAttacking) {
-        const atk = Math.sin(timeSec * 22);
-        bodyPivot.position.y = 0.12 + atk * 0.03;
-        bodyPivot.rotation.set(0.28, Math.sin(timeSec * 28) * 0.24, Math.sin(timeSec * 18) * 0.08);
-        bodyPivot.scale.set(1.03, 1.02, 1.03);
-        auraMat.color.setHex(0xf43f5e);
-        auraMat.opacity = 0.68;
-        // Heavy downward/diagonal cross-strike swing
-        relicCross.group.rotation.set(Math.PI * 0.62 + 0.72 + atk * 0.45, 0.26 - atk * 0.35, -0.58 - atk * 0.22);
-        relicCross.setPulse(1.05, 0xe11d48);
+        targetPosY = 0.04;
+        targetRotX = 0.16;
+        targetAuraHex = 0xf43f5e;
+        targetAuraOpacity = 0.62;
       } else if (isCasting) {
-        bodyPivot.position.y = 0.18 + Math.sin(timeSec * 5.0) * 0.07;
-        bodyPivot.rotation.set(-0.08, Math.sin(timeSec * 6.0) * 0.08, burst * 0.4);
-        bodyPivot.scale.set(1 + breath, 1 + breath * 1.4, 1 + breath);
-        auraMat.color.setHex(0xa855f7);
-        auraMat.opacity = 0.66;
-        // Raise & thrust the Relic Cross forward during Hypnotize / Teleport cast
-        relicCross.group.rotation.set(Math.PI * 0.26 + Math.sin(timeSec * 10) * 0.06, 0.04, 0);
-        relicCross.setPulse(1.15, 0xc084fc);
-      } else if (speed >= 0.15) {
-        const freq = 5.4 + Math.min(5.0, speed * 0.55);
-        bodyPivot.position.y = 0.09 + Math.abs(Math.sin(timeSec * freq)) * 0.055;
-        bodyPivot.rotation.set(
-          Math.min(0.26, 0.08 + speed * 0.024),
-          Math.cos(timeSec * freq) * 0.05,
-          Math.sin(timeSec * freq) * 0.045 + burst * 0.5
-        );
-        bodyPivot.scale.set(1 + breath * 0.5, 1 + breath, 1 + breath * 0.5);
-        auraMat.color.setHex(isFlashHit ? 0xdc2626 : 0x991b1b);
-        auraMat.opacity = isFlashHit ? 0.62 : 0.42;
-        relicCross.group.rotation.set(Math.PI * 0.60 + Math.sin(timeSec * freq) * 0.09, 0.14, -0.14 + Math.cos(timeSec * freq) * 0.05);
-        relicCross.setPulse(isFlashHit ? 0.9 : 0.24, isFlashHit ? 0xe11d48 : 0xdce8ff);
+        targetPosY = 0.08 + Math.sin(timeSec * 2.2) * 0.02;
+        targetRotX = -0.04;
+        targetAuraHex = 0xa855f7;
+        targetAuraOpacity = 0.58;
+      } else if (speed >= 0.35) {
+        const glide = Math.sin(timeSec * 3.8);
+        targetPosY = 0.03 + Math.abs(glide) * 0.015;
+        targetRotX = Math.min(0.14, 0.04 + speed * 0.012);
+        targetRotZ = glide * 0.014;
+        targetAuraHex = isFlashHit ? 0xdc2626 : 0x991b1b;
+        targetAuraOpacity = isFlashHit ? 0.52 : 0.4;
       } else {
-        bodyPivot.position.y = 0.08 + Math.sin(timeSec * 2.1) * 0.065;
-        bodyPivot.rotation.set(
-          Math.sin(timeSec * 0.9) * 0.03,
-          Math.sin(timeSec * 0.65) * 0.05,
-          Math.sin(timeSec * 1.35) * 0.04 + burst
-        );
-        bodyPivot.scale.set(1 + breath * 0.5, 1 + breath, 1 + breath * 0.5);
-        auraMat.color.setHex(isFlashHit ? 0xdc2626 : 0x991b1b);
-        auraMat.opacity = isFlashHit ? 0.62 : 0.38;
-        relicCross.group.rotation.set(Math.PI * 0.62 + Math.sin(timeSec * 1.9) * 0.04, 0.16, -0.12 + Math.sin(timeSec * 1.2) * 0.03);
-        relicCross.setPulse(isFlashHit ? 0.9 : 0.2, isFlashHit ? 0xe11d48 : 0xdce8ff);
+        const breath = Math.sin(timeSec * 1.4);
+        targetPosY = 0.02 + (breath * 0.5 + 0.5) * 0.015;
+        targetScaleY = 1 + breath * 0.008;
+        targetAuraHex = isFlashHit ? 0xdc2626 : 0x991b1b;
+        targetAuraOpacity = isFlashHit ? 0.52 : 0.36;
       }
 
-      bodyPivot.position.x = isFlashHit && !isFrozen ? Math.sin(timeSec * 72.0) * 0.022 : 0;
+      bodyPivot.position.x = THREE.MathUtils.lerp(bodyPivot.position.x, 0, lerpK);
+      bodyPivot.position.y = THREE.MathUtils.lerp(bodyPivot.position.y, targetPosY, lerpK);
+      bodyPivot.rotation.x = THREE.MathUtils.lerp(bodyPivot.rotation.x, targetRotX, lerpK);
+      bodyPivot.rotation.y = THREE.MathUtils.lerp(bodyPivot.rotation.y, targetRotY, lerpK);
+      bodyPivot.rotation.z = THREE.MathUtils.lerp(bodyPivot.rotation.z, targetRotZ, lerpK);
+      bodyPivot.scale.set(
+        1,
+        THREE.MathUtils.lerp(bodyPivot.scale.y, targetScaleY, lerpK),
+        1
+      );
+      auraMat.color.setHex(targetAuraHex);
+      auraMat.opacity = THREE.MathUtils.lerp(auraMat.opacity, targetAuraOpacity, lerpK);
 
-      // Close-range terror state: intensify pale bone-white/sickly-teal rim & mist within 14m (stronger inside 6m)
+      // Steady, non-flickering Fresnel rim & ground mist for clean dark-corridor readability
       const vDist = opts?.viewerDist ?? 99;
       const terror = vDist < 14 ? Math.min(1, Math.max(0, (14 - vDist) / 8)) : 0;
+      const targetRimIntensity = isFrozen ? 0.88 : isFlashHit ? 0.92 : 0.56 + terror * 0.44;
       if (isFrozen) {
-        rimUniformColor.value.copy(rimIceColor);
-        rimUniformIntensity.value = 0.95;
+        rimUniformColor.value.lerp(rimIceColor, lerpK);
       } else if (isFlashHit) {
-        rimUniformColor.value.copy(rimFlashColor);
-        rimUniformIntensity.value = 1.15;
+        rimUniformColor.value.lerp(rimFlashColor, lerpK);
       } else {
-        const flicker = terror > 0.25 ? (0.88 + Math.sin(timeSec * 11.5) * 0.12) : 1.0;
-        rimUniformColor.value.copy(rimBoneColor).lerp(rimSicklyColor, terror * 0.72);
-        rimUniformIntensity.value = (0.58 + terror * 0.62) * flicker;
+        rimUniformColor.value.copy(rimBoneColor).lerp(rimSicklyColor, terror * 0.65);
       }
-      mistMat.opacity = 0.52 + terror * 0.26;
-      const mistScale = 1 + terror * 0.22 + Math.sin(timeSec * 3.0) * 0.05;
+      rimUniformIntensity.value = THREE.MathUtils.lerp(rimUniformIntensity.value, targetRimIntensity, lerpK);
+      mistMat.opacity = THREE.MathUtils.lerp(mistMat.opacity, 0.5 + terror * 0.22, lerpK);
+      const mistScale = THREE.MathUtils.lerp(groundMist.scale.x, 1 + terror * 0.18, lerpK);
       groundMist.scale.set(mistScale, mistScale, 1);
 
       for (const m of glbMaterials) {
         const sm = m as THREE.MeshStandardMaterial;
         if (isFrozen) {
           sm.emissive?.setHex(0x0c4a6e);
-          sm.emissiveIntensity = 0.55;
+          sm.emissiveIntensity = THREE.MathUtils.lerp(sm.emissiveIntensity, 0.5, lerpK);
         } else if (isCasting) {
           sm.emissive?.setHex(0x3b0764);
-          sm.emissiveIntensity = 0.32;
+          sm.emissiveIntensity = THREE.MathUtils.lerp(sm.emissiveIntensity, 0.3, lerpK);
         } else if (isFlashHit) {
           sm.emissive?.setHex(0x450a0a);
-          sm.emissiveIntensity = 0.25;
+          sm.emissiveIntensity = THREE.MathUtils.lerp(sm.emissiveIntensity, 0.24, lerpK);
         } else {
-          // Faint baseline bone/eye-socket separation so dark robes never flatten into pure black
+          // Steady baseline separation so dark robes never crush to flat black
           sm.emissive?.setHex(terror > 0.35 ? 0x101c1c : 0x0b0e14);
-          sm.emissiveIntensity = 0.18 + terror * 0.16;
+          sm.emissiveIntensity = THREE.MathUtils.lerp(sm.emissiveIntensity, 0.18 + terror * 0.12, lerpK);
         }
       }
 
       smoke.update(timeSec, isFrozen ? 0 : speed);
-      const pulse = 1 + Math.sin(timeSec * (isCasting ? 9.0 : 4.0)) * (isCasting ? 0.18 : 0.1);
+      const pulse = 1 + Math.sin(timeSec * (isCasting ? 4.0 : 2.0)) * 0.04;
       aura.scale.set(pulse, pulse, 1);
     },
     dispose() {
@@ -1002,8 +924,6 @@ export function createNunGhostRig(): CharacterRig {
       }
       for (const m of glbMaterials) m.dispose();
       glbMaterials.length = 0;
-      weaponSocket.parent?.remove(weaponSocket);
-      relicCross.dispose();
       smoke.points.geometry.dispose();
       (smoke.points.material as THREE.Material).dispose();
       aura.geometry.dispose();
