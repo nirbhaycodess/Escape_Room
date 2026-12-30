@@ -1279,7 +1279,6 @@ export function createMedicAngelRig(): CharacterRig {
     group,
     updateAnimation(speed, timeSec, optsOrTarget) {
       const isReplica = Boolean(group.userData.isReplica);
-      const isLocal = Boolean(optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) && optsOrTarget.isLocal);
       const healActive =
         !isReplica &&
         Boolean(optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) && optsOrTarget.healActive);
@@ -1312,13 +1311,7 @@ export function createMedicAngelRig(): CharacterRig {
         ribbonRightPivot.rotation.z = Math.sin(timeSec * 2.5) * 0.08;
       }
       if (headPivot) {
-        headPivot.visible = !isLocal;
         headPivot.rotation.z = Math.sin(timeSec * 1.4) * 0.04;
-      }
-      if (!usingNewHealerGlb) {
-        for (const child of fallback.root.children) {
-          child.visible = !isLocal || child.position.y < 1.4;
-        }
       }
       if (prayerPivot) {
         prayerPivot.rotation.x = Math.sin(timeSec * 1.8) * 0.035 - healFlare * 0.14;
@@ -1592,7 +1585,6 @@ export function createTrackerPirateRig(): CharacterRig {
         optsOrTarget && !(optsOrTarget instanceof THREE.Vector3)
           ? optsOrTarget.targetPos ?? null
           : optsOrTarget ?? null;
-      const isLocal = Boolean(optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) && optsOrTarget.isLocal);
       const radarOn = Boolean(optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) && optsOrTarget.radarActive);
       radarFlare = THREE.MathUtils.lerp(radarFlare, radarOn ? 1.0 : 0.0, radarOn ? 0.25 : 0.08);
       characterAccent.update(timeSec, speed, radarFlare);
@@ -1605,7 +1597,6 @@ export function createTrackerPirateRig(): CharacterRig {
       bodyPivot.position.y = speed > 0.2
         ? Math.abs(Math.sin(timeSec * 10)) * 0.05
         : Math.sin(timeSec * 2.1) * 0.014;
-      headPivot.visible = !isLocal;
       headPivot.rotation.z = Math.sin(timeSec * 1.6) * 0.045;
       hairGroup.rotation.x = Math.sin(timeSec * 2.2) * 0.035;
       bandanaTail.rotation.z = -0.22 + Math.sin(timeSec * 3.2) * 0.06;
@@ -2650,12 +2641,11 @@ export function createWardenGojoRig(): CharacterRig {
     group,
     updateAnimation(speed, timeSec, optsOrTarget) {
       const freezing = Boolean(optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) && optsOrTarget.freezeActive);
-      const isLocal = Boolean(optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) && optsOrTarget.isLocal);
       freezeFlare = THREE.MathUtils.lerp(freezeFlare, freezing ? 1.0 : 0.0, freezing ? 0.25 : 0.08);
       characterAccent.update(timeSec, speed, freezeFlare);
 
       const bounce = speed > 0.2 ? Math.abs(Math.sin(timeSec * 10)) * 0.055 : Math.abs(Math.sin(timeSec * 2.4)) * 0.012;
-      modelRoot.position.y = bounce + (isLocal ? -0.45 : 0);
+      modelRoot.position.y = bounce;
 
       freezeRing.visible = freezeFlare > 0.03;
       icePoints.visible = freezeFlare > 0.03;

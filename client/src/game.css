@@ -945,17 +945,6 @@ button {
   color: #fef3c7;
 }
 
-.er-character-row .er-explore-btn {
-  flex: 1 1 auto;
-  min-width: 64px;
-}
-
-.er-character-row .er-explore-btn.active {
-  border-color: #a78bfa;
-  background: rgba(91, 33, 182, 0.58);
-  color: #f5f3ff;
-}
-
 .er-explore-note {
   color: #94a3b8;
   font-size: 9.5px;

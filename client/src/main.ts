@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import './game.css';
-import { buildArena, createBloodPoolPBR, createOfflineObjectiveSnapshots } from './arena';
+import { buildArena, createBloodPoolPBR } from './arena';
 import {
   FLOOR_VISUAL_PRESETS,
   createFloorTransitionState,
@@ -19,7 +19,7 @@ const SURVIVOR_LABELS: Record<SurvivorClass, string> = {
   tracker: 'Tracker (Pirate)',
   medic: 'Medic (Healer Angel)',
   veil: 'Veil (Shinobi)',
-  warden: 'Cryo Warden (Gojo)',
+  warden: 'Warden (Robo-Cat)',
 };
 import {
   DOOR_INTERACT_RANGE,
@@ -454,18 +454,6 @@ const horrorAudio = new HorrorAudio();
 
 // ---- Characters & Lights (NO hardcoded online rigs — driven solely by room.players!) ----
 let soloSurvivorRigKind: SurvivorClass = 'warden';
-
-type ExploreCharacterId = 'nun' | 'medic' | 'veil' | 'cryo' | 'tracker' | 'antigrav';
-const EXPLORE_CHARACTER_ORDER: ExploreCharacterId[] = ['nun', 'medic', 'veil', 'cryo', 'tracker', 'antigrav'];
-const EXPLORE_CHARACTER_LABELS: Record<ExploreCharacterId, string> = {
-  nun: 'Nun',
-  medic: 'Medic',
-  veil: 'Veil',
-  cryo: 'Cryo',
-  tracker: 'Tracker',
-  antigrav: 'Anti-Gravity',
-};
-let exploreCharacterId: ExploreCharacterId = 'cryo';
 const sState: MotionState = { x: SURVIVOR_SPAWNS[0].x, y: SURVIVOR_SPAWNS[0].y, z: SURVIVOR_SPAWNS[0].z, vy: 0 };
 
 const EXPLORE_FLOOR_SPOTS: Record<FloorIndex, { x: number; y: number; z: number; yaw: number }> = {
@@ -592,7 +580,6 @@ function createNameplate(name: string, role: 'survivor' | 'ghost'): THREE.Sprite
 }
 
 function clearSoloRigs(): void {
-  disposeExploreLocalRig();
   clearReplicaRigs();
   updateHealedAuraFor('solo_medic', false, 0, 0, 0, 0);
 }
@@ -1697,29 +1684,14 @@ explorePanel.innerHTML = `
   <div class="er-explore-row">
     <button type="button" class="er-explore-btn amber" data-exp="torch">Torch: ON</button>
     <button type="button" class="er-explore-btn" data-exp="noclip">Noclip: OFF</button>
-    <button type="button" class="er-explore-btn" data-exp="beacon">Beacon: OFF [B]</button>
-  </div>
-  <div class="er-explore-row er-character-row">
-    <span style="color:#94a3b8;font-size:9.5px">Character:</span>
-    <button type="button" class="er-explore-btn" data-exp="character" data-character="nun">1 Nun</button>
-    <button type="button" class="er-explore-btn" data-exp="character" data-character="medic">2 Medic</button>
-    <button type="button" class="er-explore-btn" data-exp="character" data-character="veil">3 Veil</button>
-    <button type="button" class="er-explore-btn" data-exp="character" data-character="cryo">4 Cryo</button>
-    <button type="button" class="er-explore-btn" data-exp="character" data-character="tracker">5 Tracker</button>
-    <button type="button" class="er-explore-btn" data-exp="character" data-character="antigrav">6 Anti-Grav</button>
-  </div>
-  <div class="er-explore-row">
-    <span style="color:#94a3b8;font-size:9.5px">Objectives:</span>
-    <button type="button" class="er-explore-btn amber" data-exp="next_key">Next Key [K]</button>
-    <button type="button" class="er-explore-btn" data-exp="key_state">Key: SPAWNED</button>
-    <button type="button" class="er-explore-btn" data-exp="next_door">Next Door [O]</button>
-    <button type="button" class="er-explore-btn" data-exp="door_state">Door: LOCKED</button>
+    <button type="button" class="er-explore-btn" data-exp="spawns">Spawn Slots: OFF</button>
   </div>
   <div class="er-explore-row">
     <button type="button" class="er-explore-btn" data-exp="replica">Clone 120s [R]</button>
+    <button type="button" class="er-explore-btn" data-exp="rig">Rig: WARDEN</button>
     <button type="button" class="er-explore-btn" data-exp="clear_replica" style="display:none">Clear Clone</button>
   </div>
-  <div class="er-explore-note">No Ghost AI &bull; No combat &bull; No WebSocket &bull; 1–6 switch character &bull; Space/C fly in Noclip</div>`;
+  <div class="er-explore-note">No Ghost AI &bull; No combat &bull; No WebSocket &bull; Space/C fly in Noclip</div>`;
 document.body.appendChild(explorePanel);
 exploreToggleBtn.addEventListener('click', (e) => {
   e.stopPropagation();
@@ -2132,6 +2104,7 @@ type AppMode = 'LOBBY' | 'MAP_EXPLORE' | 'ONLINE';
 let appMode: AppMode = 'LOBBY';
 let soloMode = false;
 let exploreNoclip = false;
+let exploreShowSpawns = false;
 let exploreReplica: DecoyReplica | null = null;
 let connected = false;
 let network: MatchClient;
@@ -2156,28 +2129,13 @@ function syncExplorePanelUI(): void {
     noclipB.textContent = exploreNoclip ? 'Noclip: ON' : 'Noclip: OFF';
     noclipB.classList.toggle('active', exploreNoclip);
   }
-  const beaconB = explorePanel.querySelector<HTMLButtonElement>('button[data-exp="beacon"]');
-  if (beaconB) {
-    beaconB.textContent = exploreShowBeacons ? 'Beacon: ON [B]' : 'Beacon: OFF [B]';
-    beaconB.classList.toggle('active', exploreShowBeacons);
+  const spawnsB = explorePanel.querySelector<HTMLButtonElement>('button[data-exp="spawns"]');
+  if (spawnsB) {
+    spawnsB.textContent = exploreShowSpawns ? 'Spawn Slots: ON' : 'Spawn Slots: OFF';
+    spawnsB.classList.toggle('active', exploreShowSpawns);
   }
-  explorePanel.querySelectorAll<HTMLButtonElement>('button[data-exp="character"]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.character === exploreCharacterId);
-  });
-  const keyStateB = explorePanel.querySelector<HTMLButtonElement>('button[data-exp="key_state"]');
-  if (keyStateB) {
-    keyStateB.textContent = exploreKeyCollected ? 'Key: COLLECTED' : 'Key: SPAWNED';
-    keyStateB.classList.toggle('active', exploreKeyCollected);
-  }
-  const doorStateB = explorePanel.querySelector<HTMLButtonElement>('button[data-exp="door_state"]');
-  if (doorStateB) {
-    doorStateB.textContent = exploreDoorUnlocked ? 'Door: UNLOCKED' : 'Door: LOCKED';
-    doorStateB.classList.toggle('active', exploreDoorUnlocked);
-  }
-  const nextKeyB = explorePanel.querySelector<HTMLButtonElement>('button[data-exp="next_key"]');
-  if (nextKeyB) nextKeyB.textContent = `Next Key [K] · F${KEY_SPAWNS[exploreKeySlotIndex].floor}`;
-  const nextDoorB = explorePanel.querySelector<HTMLButtonElement>('button[data-exp="next_door"]');
-  if (nextDoorB) nextDoorB.textContent = `Next Door [O] · F${ESCAPE_DOOR_DEFS[exploreDoorSlotIndex].floor}`;
+  const rigB = explorePanel.querySelector<HTMLButtonElement>('button[data-exp="rig"]');
+  if (rigB) rigB.textContent = `Rig: ${soloSurvivorRigKind.toUpperCase()}`;
   const clearRepB = explorePanel.querySelector<HTMLButtonElement>('button[data-exp="clear_replica"]');
   if (clearRepB) clearRepB.style.display = exploreReplica ? 'inline-block' : 'none';
 }
@@ -2223,13 +2181,8 @@ function enterMapExplore(): void {
   latestRoom = null;
   deathAnchor = null;
   exploreNoclip = false;
-  exploreShowBeacons = false;
+  exploreShowSpawns = false;
   exploreReplica = null;
-  exploreCharacterId = 'cryo';
-  exploreKeySlotIndex = Math.max(0, KEY_SPAWNS.findIndex((slot) => slot.floor !== ESCAPE_DOOR_DEFS[0].floor));
-  exploreDoorSlotIndex = 0;
-  exploreKeyCollected = false;
-  exploreDoorUnlocked = false;
   localHiddenSpotId = null;
   localOpenedSpotId = null;
   localOpenedSpotTimer = 0;
@@ -2247,10 +2200,8 @@ function enterMapExplore(): void {
   network.enterOffline();
   clearPlayerRigs();
   clearSoloRigs();
-  createExploreLocalRig();
   clearReplicaRigs();
   setExploreSpawnMarkersVisible(false);
-  localOpenDoors.clear();
   playedLureIds.clear();
   remoteOpenDoors.clear();
   optimisticDoors.clear();
@@ -2274,7 +2225,7 @@ function exitMapExploreToLobby(): void {
   appMode = 'LOBBY';
   soloMode = false;
   exploreNoclip = false;
-  exploreShowBeacons = false;
+  exploreShowSpawns = false;
   exploreReplica = null;
   localHiddenSpotId = null;
   localOpenedSpotId = null;
@@ -2283,7 +2234,6 @@ function exitMapExploreToLobby(): void {
   clearSoloRigs();
   clearReplicaRigs();
   setExploreSpawnMarkersVisible(false);
-  localOpenDoors.clear();
   syncExplorePanelUI();
   interactPrompt.style.display = 'none';
   noticeBanner.style.display = 'none';
@@ -2308,32 +2258,22 @@ explorePanel.addEventListener('click', (e) => {
     sState.vy = 0;
     syncExplorePanelUI();
     pushSoloNotice(exploreNoclip ? 'Noclip ON — Space/C to fly across floors' : 'Noclip OFF — normal stair/wall collision', 2.2);
-  } else if (exp === 'beacon') {
-    exploreShowBeacons = !exploreShowBeacons;
-    setExploreSpawnMarkersVisible(exploreShowBeacons);
+  } else if (exp === 'spawns') {
+    exploreShowSpawns = !exploreShowSpawns;
+    setExploreSpawnMarkersVisible(exploreShowSpawns);
     syncExplorePanelUI();
-    pushSoloNotice(exploreShowBeacons ? 'Objective beacons ON — showing all Key & Door slots' : 'Objective beacons OFF', 2.2);
-  } else if (exp === 'character') {
-    const next = btn.dataset.character as ExploreCharacterId | undefined;
-    if (next && EXPLORE_CHARACTER_ORDER.includes(next)) selectExploreCharacter(next);
-  } else if (exp === 'next_key') {
-    cycleExploreKeySlot();
-  } else if (exp === 'key_state') {
-    exploreKeyCollected = !exploreKeyCollected;
-    syncExplorePanelUI();
-    pushSoloNotice(exploreKeyCollected ? 'Sandbox key state: COLLECTED' : 'Sandbox key state: SPAWNED', 1.8);
-  } else if (exp === 'next_door') {
-    cycleExploreDoorSlot();
-  } else if (exp === 'door_state') {
-    exploreDoorUnlocked = !exploreDoorUnlocked;
-    syncExplorePanelUI();
-    pushSoloNotice(exploreDoorUnlocked ? 'Sandbox escape door: UNLOCKED — rune glow active' : 'Sandbox escape door: LOCKED', 1.8);
+    pushSoloNotice(exploreShowSpawns ? 'Showing 12 Key & 6 Escape Door spawn slots' : 'Spawn slot markers hidden', 2.2);
   } else if (exp === 'replica') {
     spawnExploreReplica();
   } else if (exp === 'clear_replica') {
     exploreReplica = null;
     clearReplicaRigs();
     syncExplorePanelUI();
+  } else if (exp === 'rig') {
+    const order: SurvivorClass[] = ['warden', 'veil', 'tracker', 'medic'];
+    soloSurvivorRigKind = order[(order.indexOf(soloSurvivorRigKind) + 1) % order.length];
+    syncExplorePanelUI();
+    pushSoloNotice(`Replica rig set to ${soloSurvivorRigKind.toUpperCase()}`, 1.8);
   }
 });
 
@@ -2572,12 +2512,6 @@ let activeRole: 'survivor' | 'ghost' = 'survivor';
 let soloNotice = '';
 let soloNoticeUntil = 0;
 let soloClock = 0;
-let exploreLocalRig: CharacterRig | null = null;
-let exploreKeySlotIndex = Math.max(0, KEY_SPAWNS.findIndex((slot) => slot.floor !== ESCAPE_DOOR_DEFS[0].floor));
-let exploreDoorSlotIndex = 0;
-let exploreKeyCollected = false;
-let exploreDoorUnlocked = false;
-let exploreShowBeacons = false;
 let localHiddenSpotId: string | null = null;
 let localOpenedSpotId: string | null = null;
 let localOpenedSpotTimer = 0;
@@ -2589,86 +2523,6 @@ let prevDoorCount = 0;
 let prevRemoteHidden = false;
 let lastRenderedHideType: string | null = null;
 let lastRadarPingAt = 0;
-let lastExploreObjectiveCue = '';
-let lastExploreObjectiveCueAt = -Infinity;
-
-function getExploreObjectiveSnapshots() {
-  return createOfflineObjectiveSnapshots(
-    KEY_SPAWNS[exploreKeySlotIndex],
-    ESCAPE_DOOR_DEFS[exploreDoorSlotIndex],
-    exploreKeyCollected,
-    exploreDoorUnlocked,
-  );
-}
-
-function disposeExploreLocalRig(): void {
-  if (!exploreLocalRig) return;
-  scene.remove(exploreLocalRig.group);
-  exploreLocalRig.dispose?.();
-  exploreLocalRig = null;
-}
-
-function createExploreLocalRig(): void {
-  disposeExploreLocalRig();
-  const isGhostVariant = exploreCharacterId === 'nun' || exploreCharacterId === 'antigrav';
-  activeRole = isGhostVariant ? 'ghost' : 'survivor';
-  if (exploreCharacterId === 'cryo') soloSurvivorRigKind = 'warden';
-  else if (exploreCharacterId === 'medic' || exploreCharacterId === 'veil' || exploreCharacterId === 'tracker') {
-    soloSurvivorRigKind = exploreCharacterId;
-  }
-  const rig = isGhostVariant ? createNunGhostRig() : createRigForSurvivorClass(soloSurvivorRigKind);
-  rig.group.userData.isExploreLocal = true;
-  rig.group.position.set(sState.x, sState.y, sState.z);
-  rig.group.rotation.y = yawToModelRotationY(yaw);
-  setRigCastShadow(rig.group, true);
-  scene.add(rig.group);
-  exploreLocalRig = rig;
-}
-
-function selectExploreCharacter(next: ExploreCharacterId): void {
-  if (exploreCharacterId === next && exploreLocalRig) return;
-  exploreCharacterId = next;
-  createExploreLocalRig();
-  // A clone is an explicit preview of the selected survivor rig; clear an older clone on swap.
-  exploreReplica = null;
-  clearReplicaRigs();
-  syncExplorePanelUI();
-  pushSoloNotice(`${EXPLORE_CHARACTER_LABELS[next]} rig active — position and floor preserved`, 2.2);
-}
-
-function cycleExploreCharacter(step = 1): void {
-  const current = EXPLORE_CHARACTER_ORDER.indexOf(exploreCharacterId);
-  const next = (current + step + EXPLORE_CHARACTER_ORDER.length) % EXPLORE_CHARACTER_ORDER.length;
-  selectExploreCharacter(EXPLORE_CHARACTER_ORDER[next]);
-}
-
-function cycleExploreKeySlot(): void {
-  const doorFloor = ESCAPE_DOOR_DEFS[exploreDoorSlotIndex].floor;
-  for (let offset = 1; offset <= KEY_SPAWNS.length; offset++) {
-    const index = (exploreKeySlotIndex + offset) % KEY_SPAWNS.length;
-    if (KEY_SPAWNS[index].floor !== doorFloor) {
-      exploreKeySlotIndex = index;
-      break;
-    }
-  }
-  exploreKeyCollected = false;
-  syncExplorePanelUI();
-  pushSoloNotice(`Key slot: F${KEY_SPAWNS[exploreKeySlotIndex].floor} — ${KEY_SPAWNS[exploreKeySlotIndex].label}`, 2.0);
-}
-
-function cycleExploreDoorSlot(): void {
-  const keyFloor = KEY_SPAWNS[exploreKeySlotIndex].floor;
-  for (let offset = 1; offset <= ESCAPE_DOOR_DEFS.length; offset++) {
-    const index = (exploreDoorSlotIndex + offset) % ESCAPE_DOOR_DEFS.length;
-    if (ESCAPE_DOOR_DEFS[index].floor !== keyFloor) {
-      exploreDoorSlotIndex = index;
-      break;
-    }
-  }
-  exploreDoorUnlocked = false;
-  syncExplorePanelUI();
-  pushSoloNotice(`Door slot: F${ESCAPE_DOOR_DEFS[exploreDoorSlotIndex].floor} — ${ESCAPE_DOOR_DEFS[exploreDoorSlotIndex].label}`, 2.0);
-}
 
 function pushSoloNotice(msg: string, dur = 2.4): void {
   soloNotice = msg;
@@ -2927,33 +2781,10 @@ function animate(now: number): void {
   if (keys.has('Tab')) keys.delete('Tab');
   if (appMode === 'MAP_EXPLORE' && keys.has('KeyM')) {
     keys.delete('KeyM');
-    cycleExploreCharacter();
-  }
-  if (appMode === 'MAP_EXPLORE') {
-    const directCharacterKeys: Array<[string, ExploreCharacterId]> = [
-      ['Digit1', 'nun'], ['Digit2', 'medic'], ['Digit3', 'veil'],
-      ['Digit4', 'cryo'], ['Digit5', 'tracker'], ['Digit6', 'antigrav'],
-    ];
-    const direct = directCharacterKeys.find(([code]) => keys.has(code));
-    if (direct) {
-      keys.delete(direct[0]);
-      selectExploreCharacter(direct[1]);
-    }
-    if (keys.has('KeyK')) {
-      keys.delete('KeyK');
-      cycleExploreKeySlot();
-    }
-    if (keys.has('KeyO')) {
-      keys.delete('KeyO');
-      cycleExploreDoorSlot();
-    }
-    if (keys.has('KeyB')) {
-      keys.delete('KeyB');
-      exploreShowBeacons = !exploreShowBeacons;
-      setExploreSpawnMarkersVisible(exploreShowBeacons);
-      syncExplorePanelUI();
-      pushSoloNotice(exploreShowBeacons ? 'Objective beacons ON' : 'Objective beacons OFF', 1.6);
-    }
+    const order: SurvivorClass[] = ['warden', 'veil', 'tracker', 'medic'];
+    soloSurvivorRigKind = order[(order.indexOf(soloSurvivorRigKind) + 1) % order.length];
+    syncExplorePanelUI();
+    pushSoloNotice(`Replica rig: ${soloSurvivorRigKind.toUpperCase()} — press [R] to preview 120s clone`, 2.6);
   }
 
   // Apply light exponential smoothing to right-thumb touch camera deltas for steady micro-aim
@@ -3472,7 +3303,6 @@ function animate(now: number): void {
   } else {
     // ---- PURE OFFLINE MAP EXPLORE (no Ghost AI, no combat, no win/loss, no WebSocket) ----
     soloClock += dt;
-    const exploreObjectives = getExploreObjectiveSnapshots();
     if (localOpenedSpotTimer > 0) {
       localOpenedSpotTimer = Math.max(0, localOpenedSpotTimer - dt);
       if (localOpenedSpotTimer === 0) localOpenedSpotId = null;
@@ -3547,24 +3377,6 @@ function animate(now: number): void {
     }
     if (localHiddenSpotId) occupiedSpots.add(localHiddenSpotId);
 
-    if (exploreLocalRig) {
-      exploreLocalRig.group.position.set(sState.x, sState.y, sState.z);
-      exploreLocalRig.group.rotation.y = yawToModelRotationY(yaw);
-      exploreLocalRig.updateAnimation(moveLen > 0.05 ? (sprint ? 6.8 : SURVIVOR_BASE_SPEED) : 0, timeSec, {
-        isLocal: true,
-        targetPos: null,
-        flashlightHit: false,
-        frozen: false,
-        attacking: false,
-        casting: false,
-        healActive: false,
-        radarActive: false,
-        invisibleActive: false,
-        freezeActive: false,
-        viewerDist: 999,
-      });
-    }
-
     // Sync optional 120s Decoy Replica hologram clone preview
     if (appMode === 'MAP_EXPLORE') {
       syncReplicaRigs(exploreReplica ? [exploreReplica] : [], 'IN_MATCH', soloClock, timeSec);
@@ -3573,8 +3385,8 @@ function animate(now: number): void {
     }
 
     ghostWorldPos = null;
-    ghostAntiGravNow = exploreCharacterId === 'antigrav';
-    viewerHasKey = role === 'survivor' && exploreKeyCollected;
+    ghostAntiGravNow = false;
+    viewerHasKey = false;
     isFrozen = false;
     isHypnotized = false;
     isInvisible = false;
@@ -3596,33 +3408,7 @@ function animate(now: number): void {
     deathBanner.style.display = 'none';
 
     viewerPosVec.set(viewerX, viewerY, viewerZ);
-    const exploreKey = exploreObjectives.keys[0];
-    const exploreDoor = exploreObjectives.escapeDoors[0];
-    const keyDist = Math.hypot(viewerX - exploreKey.x, viewerY - exploreKey.y, viewerZ - exploreKey.z);
-    const doorDist = Math.hypot(viewerX - exploreDoor.x, viewerY - exploreDoor.y, viewerZ - exploreDoor.z);
-    const objectiveCue = !exploreKeyCollected && keyDist < 6
-      ? `key:${exploreKey.id}`
-      : doorDist < 6
-        ? `door:${exploreDoor.id}:${exploreDoor.unlocked ? 'open' : 'locked'}`
-        : '';
-    if (objectiveCue && objectiveCue !== lastExploreObjectiveCue && soloClock - lastExploreObjectiveCueAt > 1.2) {
-      lastExploreObjectiveCue = objectiveCue;
-      lastExploreObjectiveCueAt = soloClock;
-      if (objectiveCue.startsWith('key:')) horrorAudio.playRadarPing();
-      else horrorAudio.playDoorSfx(exploreDoor.unlocked);
-    } else if (!objectiveCue) {
-      lastExploreObjectiveCue = '';
-    }
-    arena.updateGameObjects(
-      timeSec,
-      soloClock,
-      viewerPosVec,
-      viewerHasKey,
-      exploreObjectives.keys,
-      exploreObjectives.escapeDoors,
-      [],
-      []
-    );
+    arena.updateGameObjects(timeSec, soloClock, viewerPosVec, false, [], [], [], []);
     syncExplorePanelUI();
   }
 
@@ -3911,14 +3697,6 @@ function animate(now: number): void {
     const nearEsc = latestRoom?.escapeDoors.find((d) => Math.abs(viewerY - d.y) < 1.8 && Math.hypot(viewerX - d.x, viewerZ - d.z) <= ESCAPE_INTERACT_RANGE);
     if (nearKey) nextPromptText = `[F] Pick up ${nearKey.label}`;
     else if (nearEsc) nextPromptText = nearEsc.unlocked ? `[F] ESCAPE (${nearEsc.label})!` : viewerHasKey ? `[F] Unlock ${nearEsc.label}` : `Locked Escape Door — Find a Key`;
-  } else if (appMode === 'MAP_EXPLORE' && role === 'survivor') {
-    const exploreObjectives = getExploreObjectiveSnapshots();
-    const nearKey = exploreObjectives.keys[0];
-    const nearDoor = exploreObjectives.escapeDoors[0];
-    const nearKeyNow = !nearKey.pickedUpBy && Math.abs(viewerY - nearKey.y) < 1.8 && Math.hypot(viewerX - nearKey.x, viewerZ - nearKey.z) <= KEY_INTERACT_RANGE;
-    const nearDoorNow = Math.abs(viewerY - nearDoor.y) < 1.8 && Math.hypot(viewerX - nearDoor.x, viewerZ - nearDoor.z) <= ESCAPE_INTERACT_RANGE;
-    if (nearKeyNow) nextPromptText = `[Sandbox] Key spawned: ${nearKey.label}`;
-    else if (nearDoorNow) nextPromptText = nearDoor.unlocked ? `[Sandbox] Door UNLOCKED: ${nearDoor.label}` : `[Sandbox] Door LOCKED: ${nearDoor.label}`;
   }
   if (!nextPromptText && !activeSpot) {
     const nearSpot = findNearestHidingSpot(viewerX, viewerY, viewerZ, role === 'ghost' ? INSPECT_INTERACT_RANGE : HIDE_INTERACT_RANGE, role === 'survivor' ? occupiedSpots : undefined);
@@ -3939,16 +3717,12 @@ function animate(now: number): void {
   const pingTag = online && network.pingMs !== null ? `${network.pingMs}ms` : '';
   const compactFloor = pingTag ? `F${floorNum} • ${pingTag}` : `F${floorNum}`;
   if (floorBadge.textContent !== compactFloor) floorBadge.textContent = compactFloor;
-  const classTag = online && me?.role === 'survivor' && me.survivorClass
-    ? ` [${me.survivorClass.toUpperCase()}]`
-    : !online && appMode === 'MAP_EXPLORE'
-      ? ` [${EXPLORE_CHARACTER_LABELS[exploreCharacterId].toUpperCase()}]`
-      : '';
+  const classTag = online && me?.role === 'survivor' && me.survivorClass ? ` [${me.survivorClass.toUpperCase()}]` : '';
   const stateTag = isFrozen ? ' [FROZEN]' : isHypnotized ? ' [HYPNOTIZED]' : isInvisible ? ' [INVISIBLE]' : isWallPhasing ? ' [WALL PHASE]' : activeSpot ? ' [HIDDEN]' : '';
   const hudPing = pingTag ? ` • ${pingTag}` : '';
   const nextHudText = online
     ? `ONLINE 4v1${hudPing} • ${FLOOR_NAMES[floorNum]} (y=${viewerY.toFixed(1)}m)\nRole: ${role.toUpperCase()}${classTag}${stateTag}`
-    : `MAP EXPLORE (OFFLINE) • ${FLOOR_NAMES[floorNum]} (y=${viewerY.toFixed(1)}m)\n${role.toUpperCase()}${classTag} • Free Roam${exploreNoclip ? ' [NOCLIP]' : ''}${activeSpot ? ' [HIDDEN]' : ''}`;
+    : `MAP EXPLORE (OFFLINE) • ${FLOOR_NAMES[floorNum]} (y=${viewerY.toFixed(1)}m)\nMode: Free Roam${exploreNoclip ? ' [NOCLIP]' : ''}${activeSpot ? ' [HIDDEN]' : ''}`;
   if (nextHudText !== lastHudText) {
     lastHudText = nextHudText;
     hud.textContent = nextHudText;
@@ -3964,7 +3738,6 @@ function animate(now: number): void {
 
   if (appMode === 'MAP_EXPLORE') {
     const repLeft = exploreReplica ? Math.max(0, exploreReplica.expiresAt / 1000 - soloClock) : 0;
-    const previewRigLabel = activeRole === 'ghost' ? EXPLORE_CHARACTER_LABELS[exploreCharacterId] : soloSurvivorRigKind.toUpperCase();
     nextAbilityHtml =
       `<div class="er-ability-card" style="border-color:#2dd4bf">` +
         `<b style="color:#5eead4">F — Door / Hiding Spot</b>` +
@@ -3974,8 +3747,8 @@ function animate(now: number): void {
         `[T] TORCH: <b>${localFlashlightToggle ? 'ON' : 'OFF'}</b>` +
       `</button>` +
       `<div class="er-ability-card" style="border-color:${repLeft > 0 ? '#8ffcff' : '#334155'}">` +
-        `<b style="color:#8ffcff">3 / R — Clone Preview (${previewRigLabel})</b>` +
-        `<span>${repLeft > 0 ? `ACTIVE ${Math.floor(repLeft / 60)}:${Math.floor(repLeft % 60).toString().padStart(2, '0')}` : 'Press R or panel • 1–6: switch character'}</span>` +
+        `<b style="color:#8ffcff">3 / R — Clone Preview (${soloSurvivorRigKind.toUpperCase()})</b>` +
+        `<span>${repLeft > 0 ? `ACTIVE ${Math.floor(repLeft / 60)}:${Math.floor(repLeft % 60).toString().padStart(2, '0')}` : 'Press R or panel • M: swap rig'}</span>` +
       `</div>`;
   } else if (role === 'survivor') {
     const sClass = online && me?.survivorClass ? me.survivorClass : soloSurvivorRigKind;
