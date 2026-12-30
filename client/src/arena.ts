@@ -13,11 +13,43 @@ import {
   STAIRS,
   WALL_BOXES,
   WINDOWS,
+  type EscapeDoorDef,
+  type KeySpawnDef,
   type DoorDef,
   type HidingSpot,
   type StairRamp,
 } from '../../shared/map';
 import type { EscapeDoorSnapshot, KeySnapshot, ProjectileSnapshot, WorldEvent } from '../../shared/protocol';
+
+/** Build the two local objective snapshots used by the sandboxed MAP_EXPLORE mode. */
+export function createOfflineObjectiveSnapshots(
+  keySlot: KeySpawnDef,
+  doorSlot: EscapeDoorDef,
+  keyCollected: boolean,
+  doorUnlocked: boolean,
+): { keys: KeySnapshot[]; escapeDoors: EscapeDoorSnapshot[] } {
+  return {
+    keys: [{
+      id: keySlot.id,
+      label: keySlot.label,
+      x: keySlot.x,
+      y: keySlot.y,
+      z: keySlot.z,
+      floor: keySlot.floor,
+      pickedUpBy: keyCollected ? 'explore_local' : null,
+    }],
+    escapeDoors: [{
+      id: doorSlot.id,
+      label: doorSlot.label,
+      x: doorSlot.x,
+      y: doorSlot.y,
+      z: doorSlot.z,
+      yaw: doorSlot.yaw,
+      floor: doorSlot.floor,
+      unlocked: doorUnlocked,
+    }],
+  };
+}
 
 export interface PBRSet {
   map: THREE.CanvasTexture;
