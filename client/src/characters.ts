@@ -130,13 +130,6 @@ export function applyReplicaVisual(rig: CharacterRig): void {
   });
 }
 
-interface PBRMaps {
-  map: THREE.CanvasTexture;
-  bumpMap: THREE.CanvasTexture;
-  roughnessMap: THREE.CanvasTexture;
-  alphaMap?: THREE.CanvasTexture;
-}
-
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -163,64 +156,6 @@ function toTex(c: HTMLCanvasElement, isColor: boolean, repeat = false): THREE.Ca
   t.generateMipmaps = true;
   if (isColor) t.colorSpace = THREE.SRGBColorSpace;
   return t;
-}
-
-// ---------- SHARED HIGH-RES 512x512 PBR TEXTURE GENERATORS ----------
-
-let cachedMetalGold: PBRMaps | null = null;
-function getScratchedGoldPBR(): PBRMaps {
-  if (cachedMetalGold) return cachedMetalGold;
-  const size = 512;
-  const rng = mulberry32(901);
-  const [ac, a] = makeCanvas(size);
-  const [bc, b] = makeCanvas(size);
-  const [rc, r] = makeCanvas(size);
-
-  a.fillStyle = '#c89b32';
-  a.fillRect(0, 0, size, size);
-  b.fillStyle = '#808080';
-  b.fillRect(0, 0, size, size);
-  r.fillStyle = '#484848'; // glossy brushed gold (~0.28 roughness)
-  r.fillRect(0, 0, size, size);
-
-  // Tarnish & dark patina pockets
-  for (let i = 0; i < 180; i++) {
-    const x = rng() * size;
-    const y = rng() * size;
-    const rad = 6 + rng() * 26;
-    a.fillStyle = `rgba(68, 48, 12, ${0.12 + rng() * 0.24})`;
-    a.beginPath();
-    a.arc(x, y, rad, 0, Math.PI * 2);
-    a.fill();
-    r.fillStyle = 'rgba(180,180,180,0.35)';
-    r.beginPath();
-    r.arc(x, y, rad, 0, Math.PI * 2);
-    r.fill();
-  }
-
-  // Fine directional scratches that glint in flashlight beams
-  for (let i = 0; i < 320; i++) {
-    const x = rng() * size;
-    const y = rng() * size;
-    const len = 14 + rng() * 68;
-    const ang = (rng() - 0.5) * Math.PI;
-    a.strokeStyle = rng() > 0.5 ? 'rgba(255,232,158,0.45)' : 'rgba(55,38,10,0.45)';
-    a.lineWidth = 0.8 + rng() * 1.2;
-    b.strokeStyle = rng() > 0.5 ? '#c4c4c4' : '#303030';
-    b.lineWidth = a.lineWidth;
-    a.beginPath(); b.beginPath();
-    a.moveTo(x, y); b.moveTo(x, y);
-    a.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
-    b.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
-    a.stroke(); b.stroke();
-  }
-
-  cachedMetalGold = {
-    map: toTex(ac, true, true),
-    bumpMap: toTex(bc, false, true),
-    roughnessMap: toTex(rc, false, true),
-  };
-  return cachedMetalGold;
 }
 
 // ---------- SHARED SCULPTED GEOMETRY & PARTICLES ----------
@@ -1281,212 +1216,43 @@ export function createMedicAngelRig(): CharacterRig {
   return rigHandle;
 }
 
-// ---------- CHIBI PIRATE TRACKER RIG (reference-inspired) ----------
+// ---------- TRACKER KRISH GLB RIG (/models/Krish.glb — zero handwritten pirate mesh data!) ----------
+
+let trackerKrishAssetPromise: Promise<GLTF | null> | null = null;
+function getTrackerKrishAsset(): Promise<GLTF | null> {
+  if (trackerKrishAssetPromise) return trackerKrishAssetPromise;
+  trackerKrishAssetPromise = new Promise<GLTF | null>((resolve) => {
+    sharedGltfLoader.load(
+      '/models/Krish.glb',
+      (gltf) => resolve(gltf),
+      undefined,
+      () => resolve(null)
+    );
+  });
+  return trackerKrishAssetPromise;
+}
+
+// Warm Krish GLB once on module load (exact filename casing for Linux/Vercel!)
+void getTrackerKrishAsset();
 
 /**
- * Chibi pirate character inspired by the supplied reference:
- * red forehead bandana, long dark hair, large expressive eyes, moustache/goatee,
- * navy coat, sash, boots, and the live Ghost-tracking compass.
+ * Tracker Survivor rig rendered purely from `/models/Krish.glb`:
+ * cached once, cloned via SkeletonUtils.clone, auto-normalized to 1.72m
+ * grounded at y = 0, supports hybrid AnimationMixer + smooth procedural motion,
+ * Decoy Replica exact cloning, local head-hide guard, and teal radar ring VFX.
  */
-export function createTrackerPirateRig(): CharacterRig {
+export function createTrackerKrishRig(): CharacterRig {
   const group = new THREE.Group();
   const bodyPivot = new THREE.Group();
   group.add(bodyPivot);
 
-  const ownedMaterials: THREE.Material[] = [];
-  const own = <T extends THREE.Material>(material: T): T => {
-    ownedMaterials.push(material);
-    return material;
-  };
-
-  const coatMat = own(new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.86 }));
-  const coatEdgeMat = own(new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.9 }));
-  const vestMat = own(new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.82 }));
-  const skinMat = own(new THREE.MeshPhysicalMaterial({ color: 0xc98768, roughness: 0.7, sheen: 0.18 }));
-  const hairMat = own(new THREE.MeshStandardMaterial({ color: 0x171717, roughness: 0.94 }));
-  const bandanaMat = own(new THREE.MeshStandardMaterial({ color: 0x8f2d32, roughness: 0.84 }));
-  const bandanaDarkMat = own(new THREE.MeshStandardMaterial({ color: 0x642329, roughness: 0.9 }));
-  const scarfMat = own(new THREE.MeshStandardMaterial({ color: 0xd8d0be, roughness: 0.88 }));
-  const leatherMat = own(new THREE.MeshStandardMaterial({ color: 0x55351f, roughness: 0.78 }));
-  const bootMat = own(new THREE.MeshStandardMaterial({ color: 0x17202a, roughness: 0.88 }));
-  const facialHairMat = own(new THREE.MeshStandardMaterial({ color: 0x2b211d, roughness: 0.96 }));
-  const eyeWhiteMat = own(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 }));
-  const eyeMat = own(new THREE.MeshStandardMaterial({ color: 0x151b2a, roughness: 0.28 }));
-  const eyeGlintMat = own(new THREE.MeshBasicMaterial({ color: 0xffffff }));
-  const goldPBR = getScratchedGoldPBR();
-  const brassMat = own(new THREE.MeshStandardMaterial({
-    map: goldPBR.map,
-    roughnessMap: goldPBR.roughnessMap,
-    metalness: 0.88,
-    roughness: 0.28,
-  }));
-
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.37, 0.7, 12), coatMat);
-  torso.position.set(0, 1.18, 0);
-  bodyPivot.add(torso);
-
-  const vest = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.55, 0.3), vestMat);
-  vest.position.set(0, 1.2, 0.22);
-  bodyPivot.add(vest);
-
-  const coatTail = new THREE.Mesh(new THREE.ConeGeometry(0.45, 0.72, 12, 1, false), coatEdgeMat);
-  coatTail.scale.set(1, 1, 0.62);
-  coatTail.position.set(0, 0.82, -0.08);
-  bodyPivot.add(coatTail);
-
-  const sash = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.055, 7, 18), bandanaMat);
-  sash.rotation.x = Math.PI / 2;
-  sash.position.set(0, 0.88, 0);
-  bodyPivot.add(sash);
-
-  const belt = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.1, 0.1), leatherMat);
-  belt.position.set(0, 0.9, 0.28);
-  belt.rotation.z = -0.08;
-  bodyPivot.add(belt);
-  const beltBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.035), brassMat);
-  beltBuckle.position.set(0, 0.9, 0.34);
-  bodyPivot.add(beltBuckle);
-
-  const scarfTail = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.55, 0.035), scarfMat);
-  scarfTail.position.set(0.2, 0.67, 0.26);
-  scarfTail.rotation.z = -0.18;
-  bodyPivot.add(scarfTail);
-
-  const headPivot = new THREE.Group();
-  headPivot.position.set(0, 1.78, 0.03);
-  bodyPivot.add(headPivot);
-
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.31, 18, 14), skinMat);
-  head.scale.set(0.94, 1.08, 0.9);
-  headPivot.add(head);
-
-  const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.34, 18, 14), hairMat);
-  hairCap.scale.set(1.03, 0.72, 0.92);
-  hairCap.position.y = 0.14;
-  headPivot.add(hairCap);
-
-  const hairGroup = new THREE.Group();
-  headPivot.add(hairGroup);
-  const makeHairStrand = (x: number, y: number, z: number, length: number, lean: number) => {
-    const strand = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, length, 4, 8), hairMat);
-    strand.position.set(x, y, z);
-    strand.rotation.z = lean;
-    strand.rotation.x = z * -0.35;
-    hairGroup.add(strand);
-  };
-  for (const side of [-1, 1]) {
-    makeHairStrand(side * 0.27, -0.12, 0.03, 0.55, side * -0.18);
-    makeHairStrand(side * 0.31, -0.26, -0.01, 0.7, side * -0.26);
-    makeHairStrand(side * 0.25, -0.38, -0.08, 0.6, side * -0.16);
-  }
-  makeHairStrand(-0.12, -0.34, -0.22, 0.72, -0.2);
-  makeHairStrand(0.12, -0.34, -0.22, 0.72, 0.2);
-
-  const bandana = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.18, 0.07), bandanaMat);
-  bandana.position.set(0, 0.16, 0.27);
-  bandana.rotation.z = -0.04;
-  headPivot.add(bandana);
-  const bandanaTail = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.43, 0.05), bandanaDarkMat);
-  bandanaTail.position.set(0.3, 0.03, 0.03);
-  bandanaTail.rotation.z = -0.22;
-  headPivot.add(bandanaTail);
-
-  const makeEye = (side: -1 | 1) => {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), eyeWhiteMat);
-    eye.scale.set(0.92, 1.12, 0.34);
-    eye.position.set(side * 0.12, -0.01, 0.275);
-    headPivot.add(eye);
-
-    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), eyeMat);
-    iris.scale.z = 0.32;
-    iris.position.set(side * 0.12, -0.01, 0.31);
-    headPivot.add(iris);
-
-    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.014, 6, 6), eyeGlintMat);
-    glint.position.set(side * 0.105, 0.018, 0.332);
-    headPivot.add(glint);
-  };
-  makeEye(-1);
-  makeEye(1);
-
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.09, 6), skinMat);
-  nose.rotation.x = Math.PI / 2;
-  nose.position.set(0, -0.1, 0.29);
-  headPivot.add(nose);
-
-  const moustache = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), facialHairMat);
-  moustache.scale.set(1.45, 0.42, 0.28);
-  moustache.position.set(0, -0.17, 0.285);
-  headPivot.add(moustache);
-  const goatee = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.14, 7), facialHairMat);
-  goatee.position.set(0, -0.27, 0.27);
-  goatee.rotation.x = Math.PI;
-  headPivot.add(goatee);
-
-  const makeArm = (side: -1 | 1) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(side * 0.34, 1.42, 0.03);
-    const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 0.58, 8), coatMat);
-    sleeve.position.set(side * 0.04, -0.24, 0.02);
-    sleeve.rotation.z = side * -0.18;
-    pivot.add(sleeve);
-    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.1, 0.11, 8), scarfMat);
-    cuff.position.set(side * 0.08, -0.5, 0.06);
-    cuff.rotation.z = side * -0.18;
-    pivot.add(cuff);
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), skinMat);
-    hand.position.set(side * 0.1, -0.59, 0.1);
-    pivot.add(hand);
-    bodyPivot.add(pivot);
-    return pivot;
-  };
-  const leftArmPivot = makeArm(-1);
-  const rightArmPivot = makeArm(1);
-
-  const compassPivot = new THREE.Group();
-  compassPivot.position.set(0.1, -0.58, 0.2);
-  const compassCase = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.045, 14), brassMat);
-  compassPivot.add(compassCase);
-  const dialMat = own(new THREE.MeshBasicMaterial({ color: 0x101827 }));
-  const dial = new THREE.Mesh(new THREE.CircleGeometry(0.09, 14), dialMat);
-  dial.rotation.x = -Math.PI / 2;
-  dial.position.y = 0.025;
-  compassPivot.add(dial);
-  const needlePivot = new THREE.Group();
-  needlePivot.position.y = 0.033;
-  const needleMat = own(new THREE.MeshBasicMaterial({ color: 0xf43f5e }));
-  const needle = new THREE.Mesh(new THREE.ConeGeometry(0.026, 0.1, 4), needleMat);
-  needle.rotation.x = Math.PI / 2;
-  needle.position.z = 0.04;
-  needlePivot.add(needle);
-  compassPivot.add(needlePivot);
-  rightArmPivot.add(compassPivot);
-
-  const makeBootLeg = (side: -1 | 1) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(side * 0.15, 0.72, 0);
-    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.085, 0.42, 8), coatEdgeMat);
-    leg.position.y = -0.18;
-    pivot.add(leg);
-    const boot = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.09, 0.38, 8), bootMat);
-    boot.position.y = -0.5;
-    pivot.add(boot);
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.11, 0.25), bootMat);
-    foot.position.set(0, -0.7, 0.06);
-    pivot.add(foot);
-    bodyPivot.add(pivot);
-    return pivot;
-  };
-  const leftLegPivot = makeBootLeg(-1);
-  const rightLegPivot = makeBootLeg(1);
-
-  const radarRingMat = own(new THREE.MeshBasicMaterial({
+  const radarRingMat = new THREE.MeshBasicMaterial({
     color: 0x2dd4bf,
     transparent: true,
     opacity: 0,
     side: THREE.DoubleSide,
     depthWrite: false,
-  }));
+  });
   const radarRing = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.7, 32), radarRingMat);
   radarRing.rotation.x = -Math.PI / 2;
   radarRing.position.y = 0.05;
@@ -1494,43 +1260,154 @@ export function createTrackerPirateRig(): CharacterRig {
   radarRing.userData.isVfx = true;
   group.add(radarRing);
 
-  applyShadows(bodyPivot);
-  let radarFlare = 0;
   const characterAccent = createCharacterAccent(group, 0x2dd4bf, 0.48);
 
-  return {
+  let disposed = false;
+  let glbRoot: THREE.Object3D | null = null;
+  let mixer: THREE.AnimationMixer | null = null;
+  let activeAction: THREE.AnimationAction | null = null;
+  let activeState: 'idle' | 'move' | 'dead' | null = null;
+  const actions: Partial<Record<'idle' | 'move' | 'dead', THREE.AnimationAction>> = {};
+  const glbMaterials: THREE.Material[] = [];
+  const headMeshes: THREE.Mesh[] = [];
+  let lastAnimTime = -1;
+  let radarFlare = 0;
+
+  const fadeToState = (next: 'idle' | 'move' | 'dead', timeScale = 1.0) => {
+    const nextAction = actions[next] ?? actions.idle;
+    if (!nextAction) return;
+    nextAction.timeScale = timeScale;
+    if (activeState === next && activeAction === nextAction) return;
+    nextAction.setLoop(next === 'dead' ? THREE.LoopOnce : THREE.LoopRepeat, next === 'dead' ? 1 : Infinity);
+    nextAction.clampWhenFinished = next === 'dead';
+    nextAction.reset().play();
+    if (activeAction && activeAction !== nextAction) {
+      activeAction.crossFadeTo(nextAction, 0.16, true);
+    }
+    activeAction = nextAction;
+    activeState = next;
+  };
+
+  void getTrackerKrishAsset().then((gltf) => {
+    if (!gltf || disposed) return;
+    const cloned = SkeletonUtils.clone(gltf.scene);
+
+    // Normalize standing height to 1.72m, centered on X/Z with feet grounded at y = 0
+    const box = new THREE.Box3().setFromObject(cloned);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+    const scale = size.y > 0.05 ? 1.72 / size.y : 1;
+
+    const wrapper = new THREE.Group();
+    cloned.scale.setScalar(scale);
+    cloned.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+    wrapper.add(cloned);
+
+    cloned.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.userData.isSharedAsset = true;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      if (HEAD_UPPER_RE.test(mesh.name || '') || HEAD_UPPER_RE.test(node.parent?.name || '')) {
+        mesh.userData.isHeadOrUpper = true;
+        headMeshes.push(mesh);
+      }
+      const sourceMaterials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const clonedMaterials = sourceMaterials.map((source) => {
+        const material = source.clone() as THREE.MeshStandardMaterial;
+        if (material.map) {
+          material.map.colorSpace = THREE.SRGBColorSpace;
+          material.map.anisotropy = characterAnisotropyCap;
+        }
+        if (material.emissiveMap) {
+          material.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+          material.emissiveMap.anisotropy = characterAnisotropyCap;
+        }
+        for (const lin of [material.roughnessMap, material.metalnessMap, material.normalMap]) {
+          if (lin) {
+            lin.colorSpace = THREE.NoColorSpace;
+            lin.anisotropy = characterAnisotropyCap;
+          }
+        }
+        glbMaterials.push(material);
+        return material;
+      });
+      mesh.material = Array.isArray(mesh.material) ? clonedMaterials : clonedMaterials[0];
+    });
+
+    bodyPivot.add(wrapper);
+    glbRoot = wrapper;
+
+    if (gltf.animations && gltf.animations.length > 0) {
+      mixer = new THREE.AnimationMixer(wrapper);
+      const idleClip = pickClip(gltf.animations, /idle|stand|breath/i) ?? gltf.animations[0];
+      const moveClip = pickClip(gltf.animations, /walk|run|sprint|move/i);
+      const deadClip = pickClip(gltf.animations, /dead|death|fall|collapse/i);
+      if (idleClip) actions.idle = mixer.clipAction(idleClip);
+      if (moveClip) actions.move = mixer.clipAction(moveClip);
+      if (deadClip) actions.dead = mixer.clipAction(deadClip);
+      fadeToState('idle', 1.0);
+    }
+
+    if (group.userData.isReplica) applyReplicaVisual(rigHandle);
+  });
+
+  const rigHandle: CharacterRig = {
     group,
     updateAnimation(speed, timeSec, optsOrTarget) {
-      const targetPos =
-        optsOrTarget && !(optsOrTarget instanceof THREE.Vector3)
-          ? optsOrTarget.targetPos ?? null
-          : optsOrTarget ?? null;
-      const radarOn = Boolean(optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) && optsOrTarget.radarActive);
+      const opts = optsOrTarget && !(optsOrTarget instanceof THREE.Vector3) ? optsOrTarget : null;
+      const radarOn = Boolean(opts?.radarActive);
+      const isDead = Boolean(opts?.dead);
+      const isFrozen = Boolean(opts?.frozen);
+      const isHypno = Boolean(opts?.hypnotized);
+      const isLocal = Boolean(opts?.isLocal);
+      const dt = lastAnimTime < 0 ? 0.016 : Math.min(0.1, Math.max(0, timeSec - lastAnimTime));
+      lastAnimTime = timeSec;
+
+      for (const hm of headMeshes) hm.visible = !isLocal;
+
       radarFlare = THREE.MathUtils.lerp(radarFlare, radarOn ? 1.0 : 0.0, radarOn ? 0.25 : 0.08);
-      characterAccent.update(timeSec, speed, radarFlare);
+      characterAccent.update(timeSec, isDead ? 0 : speed, radarFlare);
 
-      const swing = speed > 0.2 ? Math.sin(timeSec * 10) * 0.48 : 0;
-      leftLegPivot.rotation.x = swing;
-      rightLegPivot.rotation.x = -swing;
-      leftArmPivot.rotation.x = -0.25 - swing * 0.45;
-      rightArmPivot.rotation.x = -0.8 + Math.sin(timeSec * 2.2) * 0.06;
-      bodyPivot.position.y = speed > 0.2
-        ? Math.abs(Math.sin(timeSec * 10)) * 0.05
-        : Math.sin(timeSec * 2.1) * 0.014;
-      headPivot.rotation.z = Math.sin(timeSec * 1.6) * 0.045;
-      hairGroup.rotation.x = Math.sin(timeSec * 2.2) * 0.035;
-      bandanaTail.rotation.z = -0.22 + Math.sin(timeSec * 3.2) * 0.06;
-
-      if (targetPos) {
-        const worldAngle = Math.atan2(targetPos.x - group.position.x, targetPos.z - group.position.z);
-        needlePivot.rotation.y = worldAngle - group.rotation.y;
-        needleMat.color.setHex(radarOn ? 0x2dd4bf : 0xf43f5e);
-      } else {
-        needlePivot.rotation.y = timeSec * 1.6;
-        needleMat.color.setHex(0x94a3b8);
+      if (mixer) {
+        if (isDead) fadeToState('dead', 1.0);
+        else if (!isFrozen && speed >= 0.15) fadeToState('move', Math.max(0.85, Math.min(1.6, speed / 5.0)));
+        else fadeToState('idle', 1.0);
+        if (!isFrozen) mixer.update(dt);
       }
 
-      radarRing.visible = radarFlare > 0.03;
+      const lerpK = Math.min(1, dt * 10.0);
+      let targetY = 0;
+      let targetRotX = 0;
+      let targetRotZ = 0;
+      let targetScaleY = 1;
+
+      if (isDead || isFrozen) {
+        targetY = 0;
+      } else if (isHypno) {
+        targetY = Math.sin(timeSec * 2.0) * 0.012;
+        targetRotX = 0.06;
+        targetRotZ = Math.sin(timeSec * 2.2) * 0.06;
+      } else if (speed >= 0.25) {
+        const stride = Math.sin(timeSec * 7.6);
+        targetY = Math.abs(stride) * 0.05;
+        targetRotX = Math.min(0.15, 0.04 + speed * 0.015);
+        targetRotZ = stride * 0.025;
+      } else {
+        const breath = Math.sin(timeSec * 1.8);
+        targetY = (breath * 0.5 + 0.5) * 0.01;
+        targetScaleY = 1 + breath * 0.008;
+      }
+
+      bodyPivot.position.y = THREE.MathUtils.lerp(bodyPivot.position.y, targetY, lerpK);
+      bodyPivot.rotation.x = THREE.MathUtils.lerp(bodyPivot.rotation.x, targetRotX, lerpK);
+      bodyPivot.rotation.z = THREE.MathUtils.lerp(bodyPivot.rotation.z, targetRotZ, lerpK);
+      bodyPivot.scale.set(1, THREE.MathUtils.lerp(bodyPivot.scale.y, targetScaleY, lerpK), 1);
+
+      radarRing.visible = !group.userData.isReplica && radarFlare > 0.03;
       if (radarRing.visible) {
         const cycle = (timeSec * 1.15) % 1.0;
         const sc = 0.8 + cycle * 9.5;
@@ -1539,12 +1416,20 @@ export function createTrackerPirateRig(): CharacterRig {
       }
     },
     dispose() {
+      disposed = true;
+      if (mixer) {
+        mixer.stopAllAction();
+        if (glbRoot) mixer.uncacheRoot(glbRoot);
+        mixer = null;
+      }
+      for (const material of glbMaterials) material.dispose();
+      glbMaterials.length = 0;
       characterAccent.dispose();
-      for (const material of ownedMaterials) material.dispose();
       radarRing.geometry.dispose();
       radarRingMat.dispose();
     },
   };
+  return rigHandle;
 }
 
 // ---------- VEIL SHINOBI RIG (Invisibility Survivor — orange/black jacket, spiky blonde hair, headband!) ----------

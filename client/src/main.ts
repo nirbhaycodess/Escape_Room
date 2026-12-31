@@ -9,14 +9,14 @@ import {
   type FloorLightingRig,
   type GraphicsQualityTier,
 } from './lighting';
-import { applyCorpsePose, applyReplicaVisual, createMedicAngelRig, createNunGhostRig, createRelicCrossWeapon, createTrackerPirateRig, createVeilShinobiRig, createWardenGojoRig, lerpAngle, setCharacterAnisotropyTier, updateReplicaShaderTime, yawToModelRotationY, type CharacterRig } from './characters';
+import { applyCorpsePose, applyReplicaVisual, createMedicAngelRig, createNunGhostRig, createRelicCrossWeapon, createTrackerKrishRig, createVeilShinobiRig, createWardenGojoRig, lerpAngle, setCharacterAnisotropyTier, updateReplicaShaderTime, yawToModelRotationY, type CharacterRig } from './characters';
 import { MatchClient } from './net';
 import type { DecoyReplica, DeathRemains, GhostId, HighPriorityEvent, RoomSnapshot, SurvivorClass, WorldEvent } from '../../shared/protocol';
 
 const GHOST_ID: GhostId = 'nun_phantom';
 const GHOST_LABEL = 'The Pale Nun';
 const SURVIVOR_LABELS: Record<SurvivorClass, string> = {
-  tracker: 'Tracker (Pirate)',
+  tracker: 'Tracker (Krish)',
   medic: 'Medic (Healer Angel)',
   veil: 'Veil (Shinobi)',
   warden: 'Gojo (Freeze)',
@@ -549,7 +549,7 @@ function createRigForSurvivorClass(kind: SurvivorClass): CharacterRig {
     : kind === 'veil'
       ? createVeilShinobiRig()
       : kind === 'tracker'
-        ? createTrackerPirateRig()
+        ? createTrackerKrishRig()
         : createMedicAngelRig();
 }
 
@@ -1780,7 +1780,7 @@ explorePanel.innerHTML = `
     <button type="button" class="er-explore-btn" data-exp="char" data-char="ghost">Nun</button>
     <button type="button" class="er-explore-btn" data-exp="char" data-char="medic">Medic</button>
     <button type="button" class="er-explore-btn" data-exp="char" data-char="veil">Veil</button>
-    <button type="button" class="er-explore-btn" data-exp="char" data-char="tracker">Tracker</button>
+    <button type="button" class="er-explore-btn" data-exp="char" data-char="tracker">Krish</button>
     <button type="button" class="er-explore-btn" data-exp="char" data-char="warden">Gojo</button>
   </div>
   <div class="er-explore-row">
